@@ -39,6 +39,7 @@
     "test:extractors": "node chrome-extension/extractors.test.js",
     "test:mcp": "node mcp-server.test.js",
     "test:thumb-worker": "node missing-thumbnails-query.test.js && node primary-thumbnails-query.test.js && node flatten-3mf-stl.test.js && node thumbnail-worker.test.js && node thumbnail-skip.test.js",
+    "test:3mf-colors": "node tests/threemf-colors.test.js",
     "test:slicer-detect": "node slicer-detect.test.js",
     "test:slicer-launch": "node slicer-launch.test.js",
     "test:slicer-protocol": "node slicer-protocol.test.js",

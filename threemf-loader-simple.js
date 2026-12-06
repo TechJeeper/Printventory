@@ -11,7 +11,8 @@ const {
   simplifyForPreview,
   shouldUseFastPath,
   modelHasPlacementTransforms,
-  indexModelXml
+  indexModelXml,
+  decodePaintState
 } = require('./threemf-mesh-extract.js');
 
 const SKIP_PART_SUBTYPES = new Set([
@@ -162,6 +163,134 @@ function isIdentityMatrix(m) {
   return true;
 }
 
+/**
+ * Filament colors and per-object / per-part filament from slicer project files, so the
+ * preview shows the model in the colors it was set up to print in.
+ * Bambu/Orca: Metadata/project_settings.config (JSON filament_colour) and
+ * Metadata/model_settings.config (<object>/<part> metadata key="extruder").
+ * PrusaSlicer: Metadata/Slic3r_PE.config (; extruder_colour / ; filament_colour) and
+ * Metadata/Slic3r_PE_model.config (<object> and <volume firstid lastid> extruder).
+ */
+function parseHexColor(value) {
+  const m = /#?([0-9a-f]{6})/i.exec(String(value || ''));
+  return m ? parseInt(m[1], 16) : null;
+}
+
+function readColorContext(unzipped) {
+  if (!unzipped) return null;
+  const decoder = new TextDecoder();
+  const read = (re) => {
+    const key = Object.keys(unzipped).find((k) => re.test(k));
+    if (!key) return '';
+    try { return decoder.decode(unzipped[key]); } catch (_) { return ''; }
+  };
+  let colors = [];
+  const project = read(/(^|\/)project_settings\.config$/i);
+  if (project) {
+    try {
+      const json = JSON.parse(project);
+      colors = (json.filament_colour || json.filament_color || []).map(parseHexColor);
+    } catch (_) { /* not JSON */ }
+  }
+  const prusa = read(/(^|\/)Slic3r_PE\.config$/i);
+  if (prusa && !colors.length) {
+    const list = (key) => {
+      const m = new RegExp(`^;\\s*${key}\\s*=\\s*(.*)$`, 'mi').exec(prusa);
+      return m ? m[1].split(';').map((v) => parseHexColor(v.replace(/"/g, ''))) : [];
+    };
+    const extruder = list('extruder_colour');
+    const filament = list('filament_colour');
+    const count = Math.max(extruder.length, filament.length);
+    for (let i = 0; i < count; i++) colors.push(extruder[i] != null ? extruder[i] : (filament[i] != null ? filament[i] : null));
+  }
+
+  const objectExtruder = new Map();
+  const partExtruder = new Map();
+  const volumeRanges = new Map(); // object id -> [{ first, last, extruder }]
+  const settings = read(/(^|\/)model_settings\.config$/i) || read(/(^|\/)Slic3r_PE_model\.config$/i);
+  if (settings) {
+    const tagRe = /<(\/?)(object|part|volume|metadata)\b([^>]*)>/gi;
+    let obj = null;
+    let part = null;
+    let volume = null;
+    let m;
+    while ((m = tagRe.exec(settings))) {
+      const closing = m[1] === '/';
+      const tag = m[2].toLowerCase();
+      const attrs = m[3];
+      const attr = (name) => {
+        const a = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'i').exec(attrs);
+        return a ? a[1] : null;
+      };
+      if (tag === 'object') { obj = closing ? null : attr('id'); part = null; volume = null; continue; }
+      if (tag === 'part') { part = closing ? null : attr('id'); continue; }
+      if (tag === 'volume') {
+        volume = closing ? null : { first: parseInt(attr('firstid'), 10), last: parseInt(attr('lastid'), 10), extruder: 0 };
+        if (volume && obj != null) {
+          if (!volumeRanges.has(obj)) volumeRanges.set(obj, []);
+          volumeRanges.get(obj).push(volume);
+        }
+        continue;
+      }
+      if (tag !== 'metadata' || closing || attr('key') !== 'extruder') continue;
+      const value = parseInt(attr('value'), 10);
+      if (!(value > 0)) continue;
+      if (volume) volume.extruder = value;
+      else if (part != null) partExtruder.set(part, value);
+      else if (obj != null) objectExtruder.set(obj, value);
+    }
+  }
+
+  if (!colors.some((c) => c != null)) return null;
+  return { colors, objectExtruder, partExtruder, volumeRanges };
+}
+
+/** Filament for each triangle of one mesh instance: paint wins, then volume, part, object. */
+function triangleFilaments(ctx, triangleCount, paints, ids) {
+  const out = new Uint8Array(triangleCount);
+  const fallback = (ids.partId != null && ctx.partExtruder.get(String(ids.partId)))
+    || (ids.topId != null && ctx.objectExtruder.get(String(ids.topId)))
+    || (ids.partId != null && ctx.objectExtruder.get(String(ids.partId)))
+    || 1;
+  out.fill(fallback);
+  const ranges = ctx.volumeRanges.get(String(ids.topId)) || ctx.volumeRanges.get(String(ids.partId));
+  if (ranges) {
+    for (const r of ranges) {
+      if (!(r.extruder > 0)) continue;
+      for (let t = Math.max(0, r.first); t <= Math.min(triangleCount - 1, r.last); t++) out[t] = r.extruder;
+    }
+  }
+  if (paints) {
+    for (let t = 0; t < triangleCount && t < paints.length; t++) if (paints[t]) out[t] = paints[t];
+  }
+  return out;
+}
+
+const FALLBACK_FILAMENT_COLORS = [0xd9d9d9, 0xe8553d, 0x3d7be8, 0x4caf50, 0xf2c230, 0x9c4dcc, 0x26a69a, 0xff8a65];
+
+class GrowableUint8Array {
+  constructor(initialCapacity = 4096) {
+    this.capacity = initialCapacity;
+    this.array = new Uint8Array(initialCapacity);
+    this.length = 0;
+  }
+
+  pushArray(values) {
+    if (this.length + values.length > this.capacity) {
+      while (this.length + values.length > this.capacity) this.capacity *= 2;
+      const next = new Uint8Array(this.capacity);
+      next.set(this.array.subarray(0, this.length));
+      this.array = next;
+    }
+    this.array.set(values, this.length);
+    this.length += values.length;
+  }
+
+  toArray() {
+    return this.array.subarray(0, this.length);
+  }
+}
+
 class GrowableFloat32Array {
   constructor(initialCapacity = 4096) {
     this.capacity = initialCapacity;
@@ -234,6 +363,7 @@ class Simple3MFLoader {
 
       const textDecoder = new TextDecoder();
       const modelXmlParts = modelEntries.map(path => textDecoder.decode(unzipped[path]));
+      this.colorCtx = readColorContext(unzipped);
       // Thumbnails and embedded textures are not needed once the model XML is decoded.
       for (let i = 0; i < zipKeys.length; i++) {
         if (/\.(model|rels|config)$/i.test(zipKeys[i])) continue;
@@ -248,7 +378,9 @@ class Simple3MFLoader {
       const hasPlacement = modelHasPlacementTransforms(modelXmlParts);
       const meshCount = countMeshesInXmlParts(modelXmlParts);
       const largeModel = shouldUseFastPath(modelXmlParts);
-      if (largeModel && !hasPlacement && meshCount <= 1) {
+      // Projects with filament colors go through the placed path (also DOM-free), which
+      // keeps per-triangle paint and per-part filaments.
+      if (largeModel && !hasPlacement && meshCount <= 1 && !this.colorCtx) {
         this.postStatus('Large model detected — building simplified preview...');
         const fast = extractAllMeshesFast(modelXmlParts, this.targetTriangles);
         if (fast.simplified) {
@@ -264,7 +396,7 @@ class Simple3MFLoader {
         });
       }
 
-      if (hasPlacement && largeModel) {
+      if (largeModel && (hasPlacement || this.colorCtx)) {
         this.postStatus('Multi-part model — placing parts for preview...');
         return this.parsePlacedWithoutDom(modelXmlParts, modelEntries, unzipped);
       }
@@ -382,6 +514,9 @@ class Simple3MFLoader {
         instances.push({
           positions: entry.positions,
           indices: entry.indices,
+          paints: entry.paints || null,
+          leafId: entry.id,
+          topId: partInfo && partInfo.topId,
           matrix: parentMatrix,
           partId: partInfo && partInfo.partId,
           name: (partInfo && partInfo.name) || entry.name || ''
@@ -408,6 +543,7 @@ class Simple3MFLoader {
       const itemMatrix = parseTransformAttr(item.transform) || mat4Identity();
       collect(item.objectId, targetPath, itemMatrix, new Set(), {
         partId: `item-${itemIndex}`,
+        topId: item.objectId,
         name: item.name
       });
     }
@@ -418,6 +554,7 @@ class Simple3MFLoader {
         if (!entry.positions) continue;
         collect(entry.id, entry.path, mat4Identity(), new Set(), {
           partId: `object-${objectIndex++}`,
+          topId: entry.id,
           name: entry.name
         });
       }
@@ -457,33 +594,13 @@ class Simple3MFLoader {
         );
       }
       part.vertices += positions.length / 3;
-    }
-
-    const parts = [];
-    const usedNames = new Map();
-    let partIndex = 0;
-    for (const part of partBuffers.values()) {
-      if (part.positions.length === 0 || part.indices.length === 0) continue;
-      partIndex += 1;
-      const simplified = simplifyForPreview(
-        part.positions.toArray(),
-        part.indices.toArray(),
-        this.targetTriangles
-      );
-      let name = part.name || `Part ${partIndex}`;
-      const seen = (usedNames.get(name) || 0) + 1;
-      usedNames.set(name, seen);
-      if (seen > 1) name = `${name} ${seen}`;
-      parts.push({
-        id: part.id,
-        name,
-        positions: simplified.positions,
-        indices: simplified.indices,
-        simplified: simplified.simplified,
-        sourceTriangles: simplified.sourceTriangles,
-        keptTriangles: simplified.keptTriangles
+      this.pushFilaments(part, instance.indices.length / 3, instance.paints, {
+        topId: instance.topId,
+        partId: instance.leafId
       });
     }
+
+    const parts = this.finishParts(partBuffers);
 
     if (!parts.length) {
       throw new Error('No geometry data found in 3MF model');
@@ -637,6 +754,7 @@ class Simple3MFLoader {
             meshNode: meshesInObj[i],
             matrix: parentMatrix,
             partId: partInfo && partInfo.partId,
+            topId: partInfo && partInfo.topId,
             objectId: objId,
             name: (partInfo && partInfo.name) || objectName
           });
@@ -675,6 +793,7 @@ class Simple3MFLoader {
       const itemName = getAttr(item, 'partnumber') || getAttr(item, 'name');
       collectMeshesFromObject(targetId, targetPath, itemMatrix, new Set(), {
         partId: `item-${itemIndex}`,
+        topId: targetId,
         name: itemName
       });
     }
@@ -686,7 +805,8 @@ class Simple3MFLoader {
         const modelPath = sep >= 0 ? key.slice(0, sep) : key;
         const objId = sep >= 0 ? key.slice(sep + 2) : '';
         collectMeshesFromObject(objId, modelPath, mat4Identity(), new Set(), {
-          partId: `object-${objectIndex++}`
+          partId: `object-${objectIndex++}`,
+          topId: objId
         });
       }
     }
@@ -749,33 +869,13 @@ class Simple3MFLoader {
         );
       }
       part.vertices += extracted.positions.length / 3;
-    }
-
-    const parts = [];
-    const usedNames = new Map();
-    let partIndex = 0;
-    for (const part of partBuffers.values()) {
-      if (part.positions.length === 0 || part.indices.length === 0) continue;
-      partIndex += 1;
-      const simplified = simplifyForPreview(
-        part.positions.toArray(),
-        part.indices.toArray(),
-        this.targetTriangles
-      );
-      let name = part.name || `Part ${partIndex}`;
-      const seen = (usedNames.get(name) || 0) + 1;
-      usedNames.set(name, seen);
-      if (seen > 1) name = `${name} ${seen}`;
-      parts.push({
-        id: part.id,
-        name,
-        positions: simplified.positions,
-        indices: simplified.indices,
-        simplified: simplified.simplified,
-        sourceTriangles: simplified.sourceTriangles,
-        keptTriangles: simplified.keptTriangles
+      this.pushFilaments(part, extracted.indices.length / 3, extracted.paints, {
+        topId: meshInstances[m].topId,
+        partId: meshInstances[m].objectId
       });
     }
+
+    const parts = this.finishParts(partBuffers);
 
     if (!parts.length) {
       throw new Error('No geometry data found in 3MF model');
@@ -796,6 +896,182 @@ class Simple3MFLoader {
       sourceTriangles,
       keptTriangles
     });
+  }
+
+  pushFilaments(part, triangleCount, paints, ids) {
+    if (!this.colorCtx || !triangleCount) return;
+    if (!part.filaments) part.filaments = new GrowableUint8Array();
+    part.filaments.pushArray(triangleFilaments(this.colorCtx, triangleCount, paints, ids));
+  }
+
+  /**
+   * Simplify each part for preview. With filament data, triangles are grouped by
+   * filament (one draw group each) and simplified per group so colors stay put.
+   */
+  finishParts(partBuffers) {
+    const parts = [];
+    const usedNames = new Map();
+    let partIndex = 0;
+    for (const part of partBuffers.values()) {
+      if (part.positions.length === 0 || part.indices.length === 0) continue;
+      partIndex += 1;
+      let name = part.name || `Part ${partIndex}`;
+      const seen = (usedNames.get(name) || 0) + 1;
+      usedNames.set(name, seen);
+      if (seen > 1) name = `${name} ${seen}`;
+      const positions = part.positions.toArray();
+      const indices = part.indices.toArray();
+      const filaments = part.filaments ? part.filaments.toArray() : null;
+      if (!filaments || filaments.length !== indices.length / 3) {
+        const simplified = simplifyForPreview(positions, indices, this.targetTriangles);
+        parts.push({
+          id: part.id,
+          name,
+          positions: simplified.positions,
+          indices: simplified.indices,
+          simplified: simplified.simplified,
+          sourceTriangles: simplified.sourceTriangles,
+          keptTriangles: simplified.keptTriangles
+        });
+        continue;
+      }
+      parts.push({ id: part.id, name, ...this.groupByFilament(positions, indices, filaments) });
+    }
+    return parts;
+  }
+
+  groupByFilament(positions, indices, filaments) {
+    const triangleCount = indices.length / 3;
+    const counts = new Map();
+    for (let t = 0; t < triangleCount; t++) counts.set(filaments[t], (counts.get(filaments[t]) || 0) + 1);
+    const order = [...counts.keys()].sort((a, b) => a - b);
+    const subsets = new Map(order.map((f) => [f, { indices: new Uint32Array(counts.get(f) * 3), length: 0 }]));
+    for (let t = 0; t < triangleCount; t++) {
+      const subset = subsets.get(filaments[t]);
+      subset.indices[subset.length++] = indices[t * 3];
+      subset.indices[subset.length++] = indices[t * 3 + 1];
+      subset.indices[subset.length++] = indices[t * 3 + 2];
+    }
+    const groups = [];
+    if (triangleCount <= this.targetTriangles) {
+      const sorted = new Uint32Array(indices.length);
+      let start = 0;
+      for (const f of order) {
+        const subset = subsets.get(f).indices;
+        sorted.set(subset, start);
+        groups.push({ start, count: subset.length, filament: f });
+        start += subset.length;
+      }
+      return { positions, indices: sorted, groups, simplified: false, sourceTriangles: triangleCount, keptTriangles: triangleCount };
+    }
+    const outPositions = new GrowableFloat32Array();
+    const outIndices = new GrowableUint32Array();
+    let vertexOffset = 0;
+    for (const f of order) {
+      const subset = subsets.get(f).indices;
+      const share = Math.max(500, Math.round(this.targetTriangles * (subset.length / 3) / triangleCount));
+      const simplified = simplifyForPreview(positions, subset, share);
+      // Unsimplified groups still index the full vertex array; keep only what they use.
+      let pos = simplified.positions;
+      let idx = simplified.indices;
+      if (!simplified.simplified) {
+        const remap = new Map();
+        const compactPos = new GrowableFloat32Array();
+        idx = new Uint32Array(subset.length);
+        for (let i = 0; i < subset.length; i++) {
+          let v = remap.get(subset[i]);
+          if (v === undefined) {
+            v = remap.size;
+            remap.set(subset[i], v);
+            const p = subset[i] * 3;
+            compactPos.push3(positions[p], positions[p + 1], positions[p + 2]);
+          }
+          idx[i] = v;
+        }
+        pos = compactPos.toArray();
+      }
+      const start = outIndices.length;
+      for (let i = 0; i < pos.length; i += 3) outPositions.push3(pos[i], pos[i + 1], pos[i + 2]);
+      for (let i = 0; i < idx.length; i += 3) outIndices.push3(idx[i] + vertexOffset, idx[i + 1] + vertexOffset, idx[i + 2] + vertexOffset);
+      vertexOffset += pos.length / 3;
+      groups.push({ start, count: idx.length, filament: f });
+    }
+    const outIdx = outIndices.toArray();
+    return {
+      positions: outPositions.toArray(),
+      indices: outIdx,
+      groups,
+      simplified: true,
+      sourceTriangles: triangleCount,
+      keptTriangles: outIdx.length / 3
+    };
+  }
+
+  filamentColor(filament) {
+    const colors = (this.colorCtx && this.colorCtx.colors) || [];
+    const color = colors[filament - 1];
+    if (color != null) return color;
+    return FALLBACK_FILAMENT_COLORS[(Math.max(1, filament) - 1) % FALLBACK_FILAMENT_COLORS.length];
+  }
+
+  buildColoredParts(parts, previewMeta = {}) {
+    const materialByFilament = new Map();
+    const materials = [];
+    const materialFor = (filament) => {
+      if (!materialByFilament.has(filament)) {
+        const uuid = this.generateUUID();
+        materialByFilament.set(filament, uuid);
+        materials.push({
+          uuid,
+          type: 'MeshStandardMaterial',
+          name: `3mf-filament-${filament}`,
+          color: this.filamentColor(filament),
+          metalness: 0.05,
+          roughness: 0.6,
+          side: 2
+        });
+      }
+      return materialByFilament.get(filament);
+    };
+    const geometries = [];
+    const children = [];
+    parts.forEach((part, index) => {
+      const groups = part.groups && part.groups.length ? part.groups : [{ start: 0, count: part.indices.length, filament: 1 }];
+      const built = this.makeGeometryJson(part.positions, part.indices);
+      built.geometry.data.groups = groups.map((g, i) => ({ start: g.start, count: g.count, materialIndex: i }));
+      geometries.push(built.geometry);
+      children.push({
+        uuid: this.generateUUID(),
+        type: 'Mesh',
+        name: part.name || `Part ${index + 1}`,
+        geometry: built.geometry.uuid,
+        material: groups.map((g) => materialFor(g.filament)),
+        userData: {
+          previewPart: true,
+          previewPartId: String(part.id || index)
+        }
+      });
+    });
+    return {
+      metadata: {
+        version: 4.5,
+        type: 'Object',
+        generator: 'Simple3MFLoader',
+        previewSimplified: Boolean(previewMeta.simplified),
+        sourceTriangles: previewMeta.sourceTriangles || 0,
+        keptTriangles: previewMeta.keptTriangles || 0,
+        previewPartCount: parts.length,
+        previewColored: true
+      },
+      geometries,
+      materials,
+      object: {
+        uuid: this.generateUUID(),
+        type: 'Group',
+        name: '3MF',
+        children
+      }
+    };
   }
 
   extractTransformedMesh(instance) {
@@ -837,13 +1113,21 @@ class Simple3MFLoader {
       triangleNodes = trianglesNode.getElementsByTagNameNS('*', 'triangle');
     }
     const indices = new Uint32Array(triangleNodes.length * 3);
+    let paints = null;
     for (let i = 0; i < triangleNodes.length; i++) {
       const t = triangleNodes[i];
       indices[i * 3] = parseInt(t.getAttribute('v1') || 0, 10);
       indices[i * 3 + 1] = parseInt(t.getAttribute('v2') || 0, 10);
       indices[i * 3 + 2] = parseInt(t.getAttribute('v3') || 0, 10);
+      if (this.colorCtx) {
+        const paint = t.getAttribute('paint_color') || t.getAttribute('slic3rpe:mmu_segmentation');
+        if (paint) {
+          if (!paints) paints = new Uint8Array(triangleNodes.length);
+          paints[i] = decodePaintState(paint);
+        }
+      }
     }
-    return { positions, indices };
+    return { positions, indices, paints };
   }
 
   makeGeometryJson(positions, indices) {
@@ -910,6 +1194,9 @@ class Simple3MFLoader {
   }
 
   buildFromParts(parts, previewMeta = {}) {
+    if (this.colorCtx && parts.some((part) => part.groups)) {
+      return this.buildColoredParts(parts, previewMeta);
+    }
     if (parts.length === 1) {
       return this.buildThreeObject(parts[0].positions, parts[0].indices, {
         ...previewMeta,

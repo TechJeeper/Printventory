@@ -100,10 +100,46 @@ function mergeMeshBuffers(target, positions, indices, vertexOffset) {
   target.indices = mergedIdx;
 }
 
+const PAINT_ATTR_RE = /\b(?:paint_color|slic3rpe:mmu_segmentation)="([0-9A-Fa-f]*)"/;
+
+/**
+ * Bambu/Orca `paint_color` and PrusaSlicer `slic3rpe:mmu_segmentation` store a painted
+ * triangle as a subdivision tree (TriangleSelector serialization): hex digits read from
+ * the end, one nibble per node; low 2 bits = split sides (0 = leaf), a leaf's high 2 bits
+ * are its state (0b11 = extended, next nibble + 3). Returns the state covering most of
+ * the triangle: 0 = unpainted, n = extruder/filament n.
+ */
+function decodePaintState(hex) {
+  if (!hex) return 0;
+  const weights = new Float64Array(20);
+  let pos = hex.length - 1;
+  const next = () => (pos >= 0 ? parseInt(hex[pos--], 16) || 0 : 0);
+  const stack = [1];
+  while (stack.length && pos >= 0) {
+    const weight = stack.pop();
+    const code = next();
+    const splits = code & 3;
+    if (splits) {
+      const children = splits + 1;
+      for (let i = 0; i < children; i++) stack.push(weight / children);
+    } else {
+      const state = (code & 12) === 12 ? next() + 3 : code >> 2;
+      if (state < weights.length) weights[state] += weight;
+    }
+  }
+  let best = 0;
+  for (let i = 1; i < weights.length; i++) if (weights[i] > weights[best]) best = i;
+  return best;
+}
+
 function extractTrianglesFromMeshBody(meshBody) {
   let indices = new Uint32Array(Math.max(12, Math.floor(meshBody.length / 40)));
   let indexLen = 0;
   let sourceTriangles = 0;
+  // Per-triangle paint state, allocated only when the mesh carries painting.
+  let paints = null;
+  const hasPaint = meshBody.indexOf('paint_color="') !== -1 || meshBody.indexOf('mmu_segmentation="') !== -1;
+  if (hasPaint) paints = new Uint8Array(indices.length / 3 + 1);
 
   const growIndices = () => {
     const next = new Uint32Array(indices.length * 2);
@@ -121,11 +157,21 @@ function extractTrianglesFromMeshBody(meshBody) {
     indices[indexLen++] = parseInt(attrFromTag(tag, 'v1'), 10);
     indices[indexLen++] = parseInt(attrFromTag(tag, 'v2'), 10);
     indices[indexLen++] = parseInt(attrFromTag(tag, 'v3'), 10);
+    if (paints) {
+      if (sourceTriangles >= paints.length) {
+        const grown = new Uint8Array(paints.length * 2);
+        grown.set(paints);
+        paints = grown;
+      }
+      const paint = PAINT_ATTR_RE.exec(tag);
+      if (paint) paints[sourceTriangles] = decodePaintState(paint[1]);
+    }
     sourceTriangles++;
   }
 
   return {
     indices: indices.subarray(0, indexLen),
+    paints: paints ? paints.subarray(0, sourceTriangles) : null,
     sourceTriangles,
     keptTriangles: sourceTriangles
   };
@@ -154,6 +200,8 @@ function extractMeshFromXml(xmlText) {
   };
 
   let sourceTriangles = 0;
+  const paintChunks = [];
+  let anyPaint = false;
 
   for (const meshBody of listMeshBodies(xmlText)) {
     const positions = parseVerticesFast(meshBody);
@@ -164,12 +212,25 @@ function extractMeshFromXml(xmlText) {
 
     if (tri.keptTriangles > 0) {
       mergeMeshBuffers(merged, positions, tri.indices, merged.positions.length / 3);
+      paintChunks.push(tri.paints || new Uint8Array(tri.keptTriangles));
+      anyPaint = anyPaint || !!tri.paints;
+    }
+  }
+
+  let paints = null;
+  if (anyPaint) {
+    paints = new Uint8Array(merged.indices.length / 3);
+    let offset = 0;
+    for (const chunk of paintChunks) {
+      paints.set(chunk, offset);
+      offset += chunk.length;
     }
   }
 
   return {
     positions: merged.positions,
     indices: merged.indices,
+    paints,
     sourceTriangles,
     keptTriangles: merged.indices.length / 3
   };
@@ -527,11 +588,13 @@ function indexModelXml(xml, modelPath) {
     let positions = null;
     let indices = null;
     const components = [];
+    let paints = null;
     if (hasMesh) {
       const mesh = extractMeshFromXml(body);
       if (mesh.keptTriangles > 0) {
         positions = mesh.positions;
         indices = mesh.indices;
+        paints = mesh.paints;
       }
     } else {
       const compRe = /<(?:\w+:)?component\b([^>]*)\/?>/gi;
@@ -552,6 +615,7 @@ function indexModelXml(xml, modelPath) {
       name: attrs.name || attrs.partnumber || '',
       positions,
       indices,
+      paints,
       components
     });
   }
@@ -592,6 +656,7 @@ return {
   extractAllMeshesAsParts,
   countMeshesInXmlParts,
   simplifyForPreview,
+  decodePaintState,
   shouldUseFastPath,
   modelHasPlacementTransforms,
   indexModelXml,
