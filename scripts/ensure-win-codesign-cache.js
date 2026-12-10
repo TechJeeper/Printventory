@@ -60,7 +60,10 @@ function main() {
     `$ErrorActionPreference = 'Stop'`,
     `New-Item -ItemType Directory -Force -Path '${extractDir.replace(/'/g, "''")}' | Out-Null`,
     `Invoke-WebRequest -Uri '${ZIP_URL}' -OutFile '${zipPath.replace(/'/g, "''")}'`,
-    `Expand-Archive -Path '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
+    // Expand-Archive -Force calls a 3-argument ExtractToDirectory overload that some
+    // runner images lack; extractDir is always fresh, so the 2-argument form is enough.
+    `Add-Type -AssemblyName System.IO.Compression.FileSystem`,
+    `[System.IO.Compression.ZipFile]::ExtractToDirectory('${zipPath.replace(/'/g, "''")}', '${extractDir.replace(/'/g, "''")}')`,
     `if (-not (Test-Path '${archiveRoot.replace(/'/g, "''")}')) { throw "Unexpected archive layout: ${archiveRoot.replace(/'/g, "''")}" }`,
     `New-Item -ItemType Directory -Force -Path '${cacheRoot.replace(/'/g, "''")}' | Out-Null`,
     `Copy-Item -Path '${archiveRoot.replace(/'/g, "''")}\\*' -Destination '${cacheRoot.replace(/'/g, "''")}' -Recurse -Force`,
