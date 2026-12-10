@@ -53,7 +53,9 @@ const configOutput = `--config.directories.output=${outputRel}`;
 
 const eb = spawnSync(
   'npx',
-  ['electron-builder', '-w', '--config.nsis.differentialPackage=false', configOutput],
+  // --publish never: on CI electron-builder otherwise tries to upload to GitHub Releases
+  // and fails without GH_TOKEN. Releases get the SignPath-signed installer from the workflow.
+  ['electron-builder', '-w', '--publish', 'never', '--config.nsis.differentialPackage=false', configOutput],
   { cwd: projectRoot, stdio: 'inherit', shell: true, env: process.env }
 );
 
