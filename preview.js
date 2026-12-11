@@ -796,6 +796,21 @@ console.log('[Preview] preview.js script loaded');
     });
   }
 
+  // Slicer filament colors are sRGB hex; this three.js build reads hex as linear and the
+  // renderer encodes to sRGB, which washes them out. Convert once after loading.
+  function linearizeFilamentColors(object) {
+    object.traverse((child) => {
+      if (!child.isMesh) return;
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      materials.forEach((mat) => {
+        if (mat && mat.color && /^3mf-filament/.test(mat.name || '') && !mat.userData.linearized) {
+          mat.color.convertSRGBToLinear();
+          mat.userData.linearized = true;
+        }
+      });
+    });
+  }
+
   function hasColorData(object) {
     let hasColor = false;
     object.traverse((child) => {
@@ -1089,6 +1104,7 @@ console.log('[Preview] preview.js script loaded');
     if (!object) {
       throw new Error('Failed to parse 3MF preview');
     }
+    linearizeFilamentColors(object);
 
     // 3MF is Z-up; the studio camera and floor are Y-up.
     if (object.quaternion && THREE.Euler) {
@@ -2255,8 +2271,10 @@ console.log('[Preview] preview.js script loaded');
         || (Array.isArray(child.material) ? child.material : [child.material]);
       const next = sources.map((source) => {
         const hasMap = !!(source && source.map);
+        // 3MF filament colors from the slicer project survive a finish change.
+        const filament = !!(source && source.color && /^3mf-filament/.test(source.name || ''));
         const params = {
-          color: hasMap ? 0xffffff : color,
+          color: hasMap ? 0xffffff : filament ? source.color.clone() : color,
           map: source?.map || null,
           metalness,
           roughness,
