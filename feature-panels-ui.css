@@ -31,6 +31,7 @@
   font-size: 10px;
   line-height: 16px;
   text-align: center;
+  z-index: 2;
 }
 #maintenance-badge[hidden] { display: none !important; }
 #logo-wrap {
@@ -335,23 +336,6 @@
   font-size: 12px;
   color: var(--text-muted);
 }
-.saved-search-row {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
-.saved-search-item {
-  flex: 1;
-  text-align: left;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  padding: 6px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 13px;
-}
-.saved-search-item:hover { background: var(--surface-raised); }
 .numeric-filters-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

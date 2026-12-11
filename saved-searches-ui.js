@@ -6,6 +6,19 @@
 
   let cache = [];
 
+  const SELECT_IDS = [
+    'designer-select', 'license-select', 'parent-select', 'tag-filter', 'filament-filter',
+    'printed-select', 'new-select', 'favorite-select', 'rating-select', 'rating-min-select',
+    'filetype-select'
+  ];
+
+  // Searches saved before #135 have no selects map. Fall back to the filter
+  // payload, which holds either designer or designers[0].
+  function firstValue(single, list) {
+    if (single != null && single !== '') return single;
+    return Array.isArray(list) && list.length === 1 ? list[0] : '';
+  }
+
   function toast(msg, type) {
     if (typeof window.showToast === 'function') window.showToast(msg, { type: type || 'info' });
   }
@@ -14,8 +27,17 @@
     const filters = typeof window.getCurrentLibraryFilters === 'function'
       ? window.getCurrentLibraryFilters()
       : {};
+    // With the query builder loaded, filters carries designers[] etc. and no
+    // designer key, so keep the raw dropdown values too (#135).
+    const selects = {};
+    for (const id of SELECT_IDS) {
+      const el = document.getElementById(id);
+      if (el) selects[id] = el.value || '';
+    }
     return {
       filters,
+      selects,
+      invertedFilters: window.invertedFilters ? { ...window.invertedFilters } : {},
       multiFilterChips: window.multiFilterChips ? JSON.parse(JSON.stringify(window.multiFilterChips)) : {},
       multiFilterCombine: window.multiFilterCombine ? { ...window.multiFilterCombine } : {},
       searchBoolTokens: Array.isArray(window.searchBoolTokens) ? window.searchBoolTokens.slice() : [],
@@ -56,12 +78,13 @@
       btn.type = 'button';
       btn.className = 'saved-search-item';
       btn.textContent = (s.pinned ? '★ ' : '') + s.name;
-      btn.title = s.smart ? 'Smart collection (live filters)' : 'Saved search';
+      btn.title = s.name + ' — ' + (s.smart ? 'Smart collection (live filters)' : 'Saved search');
       btn.addEventListener('click', () => applySaved(s));
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'saved-search-delete';
-      del.title = 'Delete';
+      del.title = 'Delete “' + s.name + '”';
+      del.setAttribute('aria-label', del.title);
       del.textContent = '×';
       del.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -88,17 +111,36 @@
       const el = document.getElementById(id);
       if (el && val != null) el.value = val;
     };
-    set('designer-select', f.designer || '');
-    set('license-select', f.license || '');
-    set('parent-select', f.parentModel || '');
-    set('tag-filter', f.tag || '');
-    set('filament-filter', f.filament || '');
-    set('printed-select', f.printed || 'all');
-    set('new-select', f.isNew || 'all');
-    set('favorite-select', f.favorite || 'all');
-    set('rating-select', f.rating || 'all');
-    set('rating-min-select', f.ratingMin || 'all');
-    set('filetype-select', f.fileType || '');
+    const chips = state.multiFilterChips || {};
+    const fromChips = (kind) => (Array.isArray(chips[kind]) && chips[kind].length ? '' : null);
+    const sel = state.selects || {
+      'designer-select': fromChips('designer') ?? firstValue(f.designer, f.designers),
+      'license-select': fromChips('license') ?? firstValue(f.license, f.licenses),
+      'parent-select': fromChips('parentModel') ?? firstValue(f.parentModel, f.parentModels),
+      'tag-filter': fromChips('tags') ?? firstValue(f.tag, f.tags),
+      'filament-filter': fromChips('filaments') ?? firstValue(f.filament, f.filaments),
+      'printed-select': f.printed || 'all',
+      'new-select': f.isNew || 'all',
+      'favorite-select': f.favorite || 'all',
+      'rating-select': f.rating || 'all',
+      'rating-min-select': f.ratingMin || 'all',
+      'filetype-select': f.fileType || ''
+    };
+    for (const id of SELECT_IDS) {
+      const fallback = /^(printed|new|favorite|rating|rating-min)-select$/.test(id) ? 'all' : '';
+      set(id, sel[id] != null ? sel[id] : fallback);
+    }
+    if (state.invertedFilters && window.invertedFilters) {
+      Object.assign(window.invertedFilters, state.invertedFilters);
+      const invertBtn = document.getElementById('invert-filter-button');
+      if (invertBtn) {
+        const on = Object.values(window.invertedFilters).some((v) => v === true);
+        invertBtn.classList.toggle('active', on);
+        invertBtn.title = on
+          ? 'Filter is inverted (NOT equal)'
+          : 'Invert the current filter (NOT equal instead of equal)';
+      }
+    }
     set('sort-select', state.sortOption || 'date-desc');
     set('search-filter-input', f.search || '');
     set('filter-size-gt', state.numeric?.sizeGt ?? '');

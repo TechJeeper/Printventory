@@ -1452,12 +1452,13 @@ function computePreviewTilePxFromWidth(availableWidth, horizontalGap = 2) {
   return Math.max(1, computed);
 }
 
-function detailedColumnsForWidth(availableWidth, itemWidth) {
+function detailedColumnsForWidth(availableWidth, itemWidth, gap = 20) {
   if (window.gridRefresh?.detailedColumnCount) {
-    return window.gridRefresh.detailedColumnCount(availableWidth, itemWidth);
+    return window.gridRefresh.detailedColumnCount(availableWidth, itemWidth, gap);
   }
   const item = Math.max(1, Number(itemWidth) || 1);
-  return Math.max(Math.floor(Math.max(0, availableWidth) / item), 1);
+  const g = Math.max(0, Number(gap) || 0);
+  return Math.max(Math.floor((Math.max(0, availableWidth) + g) / (item + g)), 1);
 }
 
 function getPreviewTileSizePx() {
@@ -3137,6 +3138,17 @@ let maxContextReuseCount = MAX_CONTEXT_REUSE_COUNT;
 
 // Debounce total-count IPC: progressive library load calls updateModelCounts every chunk; one fetch is enough.
 let updateTotalCountDebounce = null;
+function syncSidebarBrandCounts() {
+  const viewElement = document.getElementById('view-count');
+  const totalElement = document.getElementById('total-count');
+  document.querySelectorAll('[data-brand-view-count]').forEach((el) => {
+    if (viewElement) el.textContent = viewElement.textContent;
+  });
+  document.querySelectorAll('[data-brand-total-count]').forEach((el) => {
+    if (totalElement) el.textContent = totalElement.textContent;
+  });
+}
+
 function scheduleTotalModelCountRefresh() {
   if (updateTotalCountDebounce) clearTimeout(updateTotalCountDebounce);
   updateTotalCountDebounce = setTimeout(async () => {
@@ -3147,6 +3159,7 @@ function scheduleTotalModelCountRefresh() {
       if (totalElement) {
         totalElement.textContent = `${totalCount} model${totalCount !== 1 ? 's' : ''} total`;
       }
+      syncSidebarBrandCounts();
     } catch (error) {
       console.error('Error updating total model count:', error);
     }
@@ -3160,6 +3173,7 @@ async function updateModelCounts(viewCount) {
     if (viewElement) {
       viewElement.textContent = `${viewCount} model${viewCount !== 1 ? 's' : ''} in view`;
     }
+    syncSidebarBrandCounts();
     scheduleTotalModelCountRefresh();
   } catch (error) {
     console.error('Error updating model counts:', error);
@@ -8596,10 +8610,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (sidebar && !document.getElementById('server-mode-indicator')) {
       const serverIndicator = document.createElement('div');
       serverIndicator.id = 'server-mode-indicator';
-      serverIndicator.style.cssText = 'background-color: #4a9eff; color: white; padding: 10px; margin: 10px 0; border-radius: 4px; text-align: center; font-weight: bold;';
       serverIndicator.innerHTML = `
         <div>🌐 Server Mode</div>
-        <div style="font-size: 12px; font-weight: normal; margin-top: 5px;">
+        <div class="server-mode-indicator-sub">
           UNC paths required for all file operations
         </div>
       `;
@@ -9097,7 +9110,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Function to apply theme colors (accent presets).
   function applyThemeColors(theme) {
     const root = document.documentElement;
+    const applyDefaultSurfaces = () => {
+      root.style.removeProperty('--bg');
+      root.style.removeProperty('--surface');
+      root.style.removeProperty('--surface-raised');
+      root.style.removeProperty('--border');
+      root.style.removeProperty('--border-strong');
+      root.style.removeProperty('--text');
+      root.style.removeProperty('--text-muted');
+      root.style.removeProperty('--text-color');
+      root.style.removeProperty('--dialog-background');
+      const savedModelBg = getSettingColorValue('model-background-color', 'model-background-color-custom');
+      if (savedModelBg) applyModelBackgroundColor(savedModelBg);
+    };
     if (theme === 'custom') {
+      applyDefaultSurfaces();
       const accentCustom = document.getElementById('accent-color-custom')?.value || '#00d4ff';
       if (window.ThemeMode?.applyCustomAccent) {
         window.ThemeMode.applyCustomAccent(accentCustom);
@@ -9106,6 +9133,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     switch(theme) {
       case 'modern-purple':
+        applyDefaultSurfaces();
         root.style.setProperty('--primary-accent', '#a855f7');
         root.style.setProperty('--primary-accent-hover', '#c084fc');
         root.style.setProperty('--primary-gradient', 'linear-gradient(135deg, #a855f7 0%, #c084fc 100%)');
@@ -9114,6 +9142,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         root.style.setProperty('--primary-shadow-hover', 'rgba(168, 85, 247, 0.4)');
         break;
       case 'modern-green':
+        applyDefaultSurfaces();
         root.style.setProperty('--primary-accent', '#4ade80');
         root.style.setProperty('--primary-accent-hover', '#22c55e');
         root.style.setProperty('--primary-gradient', 'linear-gradient(135deg, #4ade80 0%, #22c55e 100%)');
@@ -9122,6 +9151,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         root.style.setProperty('--primary-shadow-hover', 'rgba(34, 197, 94, 0.4)');
         break;
       case 'modern-orange':
+        applyDefaultSurfaces();
         root.style.setProperty('--primary-accent', '#fb923c');
         root.style.setProperty('--primary-accent-hover', '#f97316');
         root.style.setProperty('--primary-gradient', 'linear-gradient(135deg, #fb923c 0%, #f97316 100%)');
@@ -9130,6 +9160,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         root.style.setProperty('--primary-shadow-hover', 'rgba(249, 115, 22, 0.4)');
         break;
       case 'modern-pink':
+        applyDefaultSurfaces();
         root.style.setProperty('--primary-accent', '#f472b6');
         root.style.setProperty('--primary-accent-hover', '#ec4899');
         root.style.setProperty('--primary-gradient', 'linear-gradient(135deg, #f472b6 0%, #ec4899 100%)');
@@ -9138,6 +9169,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         root.style.setProperty('--primary-shadow-hover', 'rgba(236, 72, 153, 0.4)');
         break;
       case 'dark-minimal':
+        applyDefaultSurfaces();
         root.style.setProperty('--primary-accent', '#9ca3af');
         root.style.setProperty('--primary-accent-hover', '#d1d5db');
         root.style.setProperty('--primary-gradient', 'linear-gradient(135deg, #6b7280 0%, #4b5563 100%)');
@@ -9145,7 +9177,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         root.style.setProperty('--primary-shadow', 'rgba(75, 85, 99, 0.3)');
         root.style.setProperty('--primary-shadow-hover', 'rgba(75, 85, 99, 0.4)');
         break;
+      case 'low-contrast':
+        // Soft mauve-charcoal surfaces, dark-grey buttons, dark-grey model bg
+        root.style.setProperty('--bg', '#28292e');
+        root.style.setProperty('--surface', '#24252a');
+        root.style.setProperty('--surface-raised', '#2e2d35');
+        root.style.setProperty('--border', 'rgba(255, 255, 255, 0.05)');
+        root.style.setProperty('--border-strong', 'rgba(255, 255, 255, 0.09)');
+        root.style.setProperty('--text', '#d1d1d6');
+        root.style.setProperty('--text-muted', '#8e8e93');
+        root.style.setProperty('--text-color', '#d1d1d6');
+        root.style.setProperty('--dialog-background', '#24252a');
+        root.style.setProperty('--primary-accent', '#3a3a42');
+        root.style.setProperty('--primary-accent-hover', '#4a4a54');
+        root.style.setProperty('--primary-gradient', 'linear-gradient(135deg, #3a3a42 0%, #2e2e36 100%)');
+        root.style.setProperty('--primary-gradient-hover', 'linear-gradient(135deg, #4a4a54 0%, #3a3a42 100%)');
+        root.style.setProperty('--primary-shadow', 'rgba(0, 0, 0, 0.22)');
+        root.style.setProperty('--primary-shadow-hover', 'rgba(0, 0, 0, 0.3)');
+        applyModelBackgroundColor('#1a1a1a');
+        break;
       default: // modern-cyan
+        applyDefaultSurfaces();
         root.style.setProperty('--primary-accent', '#00d4ff');
         root.style.setProperty('--primary-accent-hover', '#5b9fff');
         root.style.setProperty('--primary-gradient', 'linear-gradient(135deg, #00d4ff 0%, #5b9fff 100%)');
@@ -21907,7 +21959,9 @@ function exitMultiEditMode() {
       // Clone and replace the element to remove all event listeners
       const newElement = element.cloneNode(true);
       element.parentNode.replaceChild(newElement, element);
-      
+      // The clone has no listeners, so let showMultiEditPanel wire it again.
+      delete newElement.dataset.multiEditWired;
+
       // Reset any specific element states
       if (fieldId === 'multi-print-status') {
         newElement.value = '';
@@ -22405,6 +22459,24 @@ async function initializeAppOnce() {
             root.style.setProperty('--primary-shadow', 'rgba(75, 85, 99, 0.3)');
             root.style.setProperty('--primary-shadow-hover', 'rgba(75, 85, 99, 0.4)');
             break;
+          case 'low-contrast':
+            root.style.setProperty('--bg', '#28292e');
+            root.style.setProperty('--surface', '#24252a');
+            root.style.setProperty('--surface-raised', '#2e2d35');
+            root.style.setProperty('--border', 'rgba(255, 255, 255, 0.05)');
+            root.style.setProperty('--border-strong', 'rgba(255, 255, 255, 0.09)');
+            root.style.setProperty('--text', '#d1d1d6');
+            root.style.setProperty('--text-muted', '#8e8e93');
+            root.style.setProperty('--text-color', '#d1d1d6');
+            root.style.setProperty('--dialog-background', '#24252a');
+            root.style.setProperty('--primary-accent', '#3a3a42');
+            root.style.setProperty('--primary-accent-hover', '#4a4a54');
+            root.style.setProperty('--primary-gradient', 'linear-gradient(135deg, #3a3a42 0%, #2e2e36 100%)');
+            root.style.setProperty('--primary-gradient-hover', 'linear-gradient(135deg, #4a4a54 0%, #3a3a42 100%)');
+            root.style.setProperty('--primary-shadow', 'rgba(0, 0, 0, 0.22)');
+            root.style.setProperty('--primary-shadow-hover', 'rgba(0, 0, 0, 0.3)');
+            applyModelBackgroundColor('#1a1a1a');
+            break;
         }
         const accent = root.style.getPropertyValue('--primary-accent').trim() || '#00d4ff';
         const accentHover = root.style.getPropertyValue('--primary-accent-hover').trim() || accent;
@@ -22544,10 +22616,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (sidebar) {
         const serverIndicator = document.createElement('div');
         serverIndicator.id = 'server-mode-indicator';
-        serverIndicator.style.cssText = 'background-color: #4a9eff; color: white; padding: 10px; margin: 10px 0; border-radius: 4px; text-align: center; font-weight: bold;';
         serverIndicator.innerHTML = `
           <div>🌐 Server Mode</div>
-          <div style="font-size: 12px; font-weight: normal; margin-top: 5px;">
+          <div class="server-mode-indicator-sub">
             UNC paths required for all file operations
           </div>
         `;
@@ -22919,6 +22990,18 @@ async function autoSaveMultipleModels(field, value, options = {}) {
           gridContainer.currentModels[idx] = { ...model };
         }
       }
+      // The layout cache keeps display records that point at the old model
+      // objects (same currentModels array and length), so re-rendered cards
+      // showed the old designer/license (#128). A parentModel change can also
+      // regroup cards. Drop the cache so the next paint rebuilds the records.
+      const staleRecords = gridContainer.currentDisplayRecords
+        || gridContainer._virtualLayoutCache?.displayRecords
+        || [];
+      const updatedPaths = modelUpdates.map(({ filePath }) => filePath);
+      const groupKeys = window.gridRefresh?.groupKeysForTagRefresh
+        ? window.gridRefresh.groupKeysForTagRefresh(updatedPaths, staleRecords, normalizePathForComparison)
+        : [];
+      gridContainer._virtualLayoutCache = null;
       const virtualContent = gridContainer.querySelector('.virtual-content');
       if (virtualContent) {
         virtualContent.querySelectorAll('.file-item').forEach((el) => {
@@ -22927,6 +23010,12 @@ async function autoSaveMultipleModels(field, value, options = {}) {
             el.remove();
           }
         });
+        if (groupKeys.length) {
+          const staleGroups = new Set(groupKeys);
+          virtualContent.querySelectorAll('.parent-model-group').forEach((el) => {
+            if (staleGroups.has(el.dataset.groupKey)) el.remove();
+          });
+        }
       }
       if (gridContainer.renderVisibleItemsFn) {
         requestAnimationFrame(() => {
@@ -23080,19 +23169,24 @@ async function showMultiEditPanel() {
     }
   }
   
-  // Add change handlers for multi-edit controls
-  document.getElementById('multi-designer')?.addEventListener('change', async (e) => {
+  // Add change handlers for multi-edit controls. This panel opens many times,
+  // so attach each handler once; stacked handlers ran overlapping bulk saves.
+  const wireMultiField = (id, handler) => {
+    const el = document.getElementById(id);
+    if (!el || el.dataset.multiEditWired === '1') return;
+    el.dataset.multiEditWired = '1';
+    el.addEventListener('change', handler);
+  };
+  wireMultiField('multi-designer', async (e) => {
     const value = e.target.value; // Only save if explicitly set
     if (value) {
       await autoSaveMultipleModels('designer', value);
     }
   });
-  
-  document.getElementById('multi-parent')?.addEventListener('change', async (e) => {
+  wireMultiField('multi-parent', async (e) => {
     await autoSaveMultipleModels('parentModel', e.target.value);
   });
-  
-  document.getElementById('multi-license')?.addEventListener('change', async (e) => {
+  wireMultiField('multi-license', async (e) => {
     await autoSaveMultipleModels('license', e.target.value);
   });
   
@@ -26843,7 +26937,7 @@ function renderVirtualGrid(models) {
   } else {
     // For detailed view, calculate columns and center the grid
     const availableWidth = containerWidth - (paddingHorizontal * 2);
-    columns = detailedColumnsForWidth(availableWidth, itemWidth);
+    columns = detailedColumnsForWidth(availableWidth, itemWidth, horizontalGap);
     
     // Center the grid if we have fewer columns than would fill the width
     if (currentGridView === 'detailed') {
@@ -26981,7 +27075,7 @@ function renderVirtualGrid(models) {
           currentColumns = previewColumnCount();
         } else {
           const currentAvailableWidth = currentContainerWidth - (paddingHorizontal * 2);
-          currentColumns = detailedColumnsForWidth(currentAvailableWidth, itemWidth);
+          currentColumns = detailedColumnsForWidth(currentAvailableWidth, itemWidth, currentHorizontalGap);
           
           // Center the grid for detailed view
           if (currentGridView === 'detailed') {
@@ -27064,7 +27158,11 @@ function renderVirtualGrid(models) {
           }
         }
 
-        const maxScroll = Math.max(0, layout.totalHeight - containerHeight);
+        // List rows sit below the header (virtualContent.style.top), so the
+        // content ends that much lower. Without it the clamp below pulled the
+        // scroll back up and hid the last rows (#127).
+        const rowsTopOffset = currentGridView === 'list' ? (mobileListMetrics()?.headerOffset || 40) : 0;
+        const maxScroll = Math.max(0, layout.totalHeight + rowsTopOffset - containerHeight);
         if (scrollTop > maxScroll) {
           scrollTop = maxScroll;
           if (container.scrollTop > maxScroll) container.scrollTop = maxScroll;

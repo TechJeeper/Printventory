@@ -4,6 +4,22 @@ All notable changes contributed via pull request are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.4] - 2026-12-10
+
+### Fixes
+- Tags now match regardless of case, so "kitchen" and "Kitchen" no longer become separate tags; renaming a tag to a different case merges the two (#132).
+- Detailed grid view no longer clips the first card when centring columns (#126).
+- List view scrolls all the way to the last rows (#127).
+- Multi-edit refreshes cards so designer/license changes show immediately, and no longer stacks duplicate save handlers (#128).
+- Saved searches restore designer and other dropdown filters saved with the query builder (#135); saved-search buttons show their name in tooltips.
+- Rescans no longer fail with "Worker stopped with exit code 1" after a successful scan.
+
+### UI / UX
+- Sidebar brand header shrinks on scroll and shows library counts; refreshed theme surfaces and panel styling.
+
+### Build
+- Windows installer signed with SignPath via GitHub Actions; the CI build now includes the support-logs webhook.
+
 ## [3.0.3] - 2026-10-30
 
 ### Collections & saved searches

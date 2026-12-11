@@ -114,13 +114,14 @@ select option:not(:checked):not([selected]):not(:hover) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: 20px;
+  padding-top: 0;
   /* Flex + overflow-y ignores padding-bottom in Chromium; spacer ::after supplies it. */
   padding-bottom: 0;
   box-shadow: none;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-gutter: stable;
+  /* both-edges keeps left/right inset equal; plain `stable` left-packs content ~10px. */
+  scrollbar-gutter: stable both-edges;
   scroll-padding-bottom: 32px;
   z-index: 100;
 }
@@ -147,23 +148,9 @@ select option:not(:checked):not([selected]):not(:hover) {
   width: 100%;
 }
 
-/* A full-size logo plus the scroll-end spacer is what painted a sidebar
-   scrollbar for a short details panel. Keep the tools; just stop overflowing. */
+/* Details open: keep tools compact. Brand stays pinned via sticky shrink. */
 .sidebar.details-open {
-  padding-top: 8px;
-}
-.sidebar.details-open .model-stats {
-  display: none;
-}
-.sidebar.details-open #logo-wrap {
-  display: flex;
-  justify-content: center;
-  width: 100%;
-  margin-bottom: 4px;
-}
-.sidebar.details-open #logo {
-  width: 48%;
-  margin-bottom: -18px;
+  padding-top: 0;
 }
 .sidebar.details-open .icon-buttons-container {
   margin: 0 0 4px;
@@ -209,6 +196,163 @@ select option:not(:checked):not([selected]):not(:hover) {
   flex-direction: column;
   align-items: center;
   width: 100%;
+  padding-top: 4px;
+}
+
+/* Large logo scrolls away normally. Compact bar is fixed-height + sticky so
+   scroll never resizes layout mid-gesture (that was the glitchy path). */
+.sidebar-brand-hero {
+  flex-shrink: 0;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 16px 14px 8px;
+}
+
+.sidebar-brand-hero #logo-wrap {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+}
+
+.sidebar-brand-hero #logo {
+  width: 65%;
+  max-width: 240px;
+  height: auto;
+  margin-bottom: -35px;
+}
+
+.sidebar-brand-hero .model-stats-expanded {
+  margin-bottom: 4px;
+  text-align: center;
+}
+
+.sidebar-brand-hero .model-stats-expanded .model-count {
+  color: #999;
+  font-size: 14px;
+  margin: 2px 0;
+  line-height: 1.25;
+}
+
+/* Sticky pin: icon bar always stays put; compact brand reveals on scroll. */
+.sidebar-pin {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  flex-shrink: 0;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 0 4px;
+  background: var(--surface, #1e1e2e);
+  border-bottom: 1px solid transparent;
+  box-shadow: none;
+  transition: box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.sidebar-brand {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 0;
+  padding: 0 14px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: height 180ms ease, opacity 160ms ease, padding 180ms ease;
+}
+
+.sidebar-pin .icon-buttons-container {
+  margin: 6px 0 2px;
+}
+
+.sidebar-brand-mark-wrap {
+  position: relative;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+}
+
+.sidebar-brand-mark {
+  display: block;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: url("logo.png") center 18% / 168% auto no-repeat;
+}
+
+.sidebar-brand-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-brand-title {
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: rgba(255, 255, 255, 0.96);
+  white-space: nowrap;
+}
+
+.sidebar-brand .model-stats-compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.35em;
+  margin: 2px 0 0;
+  text-align: left;
+}
+
+.sidebar-brand .model-stats-compact .model-count {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.55);
+  white-space: nowrap;
+}
+
+.sidebar-brand .model-stats-compact .model-count + .model-count::before {
+  content: '·';
+  margin-right: 0.35em;
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.sidebar.brand-compact .sidebar-pin,
+.sidebar.details-open .sidebar-pin {
+  border-bottom-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.32);
+}
+
+.sidebar.brand-compact .sidebar-brand,
+.sidebar.details-open .sidebar-brand {
+  height: 52px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Details open: drop the tall logo so the pinned compact bar is the only brand. */
+.sidebar.details-open .sidebar-brand-hero {
+  display: none;
+}
+
+.sidebar.details-open .sidebar-pin {
+  padding-top: 4px;
 }
 
 .library-view-banner {
@@ -256,11 +400,33 @@ body.server-mode #preview-slicer-menu {
   display: none !important;
 }
 
+/* Match sidebar action button width (90%) so the banner isn't narrower/off-center. */
+#server-mode-indicator {
+  width: 90%;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: #4a9eff;
+  color: #fff;
+  text-align: center;
+  font-weight: 700;
+}
+
+#server-mode-indicator .server-mode-indicator-sub {
+  font-size: 12px;
+  font-weight: 400;
+  margin-top: 5px;
+}
+
 #logo {
   width: 65%;
   height: auto;
   margin-bottom: -35px;
 }
+
+/* Expanded defaults live on .sidebar-brand #logo; keep #logo for non-sidebar uses. */
 
 .form-group {
   display: flex;
@@ -686,7 +852,8 @@ button {
   margin-bottom: 10px;
   background: var(--primary-accent, #00d4ff);
   color: white;
-  border: none;
+  /* Transparent border keeps height aligned with .secondary-button / outlined peers. */
+  border: 1px solid transparent;
   border-radius: 10px;
   cursor: pointer;
   font-weight: 500;
@@ -697,6 +864,7 @@ button {
   overflow: hidden;
   text-align: center;
   line-height: 1.4;
+  box-sizing: border-box;
 }
 
 button:hover {
@@ -1330,7 +1498,6 @@ main {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 24px;
-  row-gap: 32px;
   padding: 20px 24px;
   margin-left: calc(var(--sidebar-width, 350px) + 20px + var(--folder-rail-width, 0px));
   width: calc(100% - (var(--sidebar-width, 350px) + 40px + var(--folder-rail-width, 0px)));
@@ -1366,6 +1533,42 @@ main {
 
 [data-theme="dark-minimal"] .file-grid {
   background-image: url("data:image/svg+xml,%3Csvg width='60' height='52' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M30 0l26 15v30l-26 15-26-15V15z' fill='none' stroke='rgba(156,163,175,0.03)' stroke-width='0.5'/%3E%3Cpath d='M0 26l30-15 30 15M0 26l30 15 30-15' fill='none' stroke='rgba(156,163,175,0.03)' stroke-width='0.5'/%3E%3C/svg%3E");
+}
+
+[data-ui-theme="low-contrast"] .file-grid,
+[data-theme="low-contrast"] .file-grid {
+  background-image: url("data:image/svg+xml,%3Csvg width='60' height='52' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M30 0l26 15v30l-26 15-26-15V15z' fill='none' stroke='rgba(58,58,66,0.04)' stroke-width='0.5'/%3E%3Cpath d='M0 26l30-15 30 15M0 26l30 15 30-15' fill='none' stroke='rgba(58,58,66,0.04)' stroke-width='0.5'/%3E%3C/svg%3E");
+}
+
+/* Low Contrast: soften aggressively-hardcoded select chrome */
+body[data-ui-theme="low-contrast"] select {
+  color: var(--text, #d1d1d6) !important;
+  background-color: var(--surface-raised, #2e2d35) !important;
+}
+
+body[data-ui-theme="low-contrast"] select option,
+body[data-ui-theme="low-contrast"] select option:not(:checked):not([selected]):not(:hover),
+body[data-ui-theme="low-contrast"] select option[value=""],
+body[data-ui-theme="low-contrast"] select option:empty {
+  background-color: var(--surface, #24252a) !important;
+  background: var(--surface, #24252a) !important;
+  color: var(--text, #d1d1d6) !important;
+}
+
+body[data-ui-theme="low-contrast"] select option:hover,
+body[data-ui-theme="low-contrast"] select option:hover:not(:checked):not([selected]) {
+  background-color: #3a3942 !important;
+  background: #3a3942 !important;
+  color: var(--text, #d1d1d6) !important;
+}
+
+body[data-ui-theme="low-contrast"] select option:checked,
+body[data-ui-theme="low-contrast"] select option[selected],
+body[data-ui-theme="low-contrast"] select option:checked:hover,
+body[data-ui-theme="low-contrast"] select option[selected]:hover {
+  background: var(--primary-accent, #3a3a42) !important;
+  background-color: var(--primary-accent, #3a3a42) !important;
+  color: #d1d1d6 !important;
 }
 
 /* List view styles - Windows File Explorer style - Optimized */
@@ -3122,18 +3325,19 @@ header {
 
 .sidebar .dropdown-with-list .list-button,
 .sidebar .dropdown-with-list .folder-tree-button {
-  flex: 0 0 28px;
-  width: 28px;
-  min-width: 28px;
-  height: 28px;
+  flex: 0 0 40px;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
   margin: 0;
+  border-radius: 10px;
 }
 
 /* Filter dropdowns without a list button align with the select column beside those buttons. */
 .filter-section .form-group:not(:has(.dropdown-with-list)) select {
-  width: calc(100% - 34px);
+  width: calc(100% - 46px);
   max-width: none;
-  margin-right: 34px;
+  margin-right: 46px;
   box-sizing: border-box;
 }
 
@@ -4674,23 +4878,17 @@ dialog:not([open]) {
 }
 
 .model-count {
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 13px;
+  color: #999;
+  font-size: 14px;
   font-weight: 500;
   text-align: center;
-  margin-bottom: 15px;
+  margin: 2px 0;
   letter-spacing: 0.02em;
 }
 
 .model-stats {
-  margin-bottom: 15px;
+  margin-bottom: 8px;
   text-align: center;
-}
-
-.model-count {
-  color: #999;
-  font-size: 14px;
-  margin: 2px 0;
 }
 
 .progress-buttons {
@@ -10145,8 +10343,8 @@ body.server-mode .folder-rail {
 }
 
 .sidebar .dropdown-with-list .folder-tree-button {
-  width: 28px;
-  height: 28px;
+  width: 40px;
+  height: 40px;
   flex-shrink: 0;
 }
 

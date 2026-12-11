@@ -58,10 +58,14 @@
     return Math.max(1, Math.floor((available - (cols - 1) * gap) / cols));
   }
 
-  function detailedColumnCount(availableWidth, itemWidth) {
+  // Every card but the last needs its width plus one gap, so add one gap to
+  // the available width. Ignoring the gap gives a negative centring offset and
+  // clips the first card (#126).
+  function detailedColumnCount(availableWidth, itemWidth, gap = 20) {
     const item = Math.max(1, Number(itemWidth) || 300);
     const available = Math.max(0, Number(availableWidth) || 0);
-    return Math.max(Math.floor(available / item), 1);
+    const g = Math.max(0, Number(gap) || 0);
+    return Math.max(Math.floor((available + g) / (item + g)), 1);
   }
 
   // List row padding + thumbnail + the gap before the columns.

@@ -14,13 +14,61 @@
   const FOLDER_MAX = 560;
   const FOLDER_DEFAULT = 280;
 
+  // Hysteresis avoids flicker at the threshold; CSS transitions handle the fade.
+  const BRAND_SHOW_AT = 64;
+  const BRAND_HIDE_AT = 28;
+
   let expanded = false;
   let observer = null;
   let sidebarWidth = SIDEBAR_DEFAULT;
   let folderTreeWidth = FOLDER_DEFAULT;
+  let brandScrollBound = false;
+  let brandRaf = 0;
+  let brandCompact = false;
 
   function sidebar() {
     return document.querySelector('.sidebar');
+  }
+
+  function updateBrandShrink() {
+    const root = sidebar();
+    if (!root) return;
+    const brand = document.getElementById('sidebar-brand');
+    if (!brand) return;
+
+    const forced = root.classList.contains('details-open');
+    let next = brandCompact;
+    if (forced) {
+      next = true;
+    } else if (brandCompact && root.scrollTop <= BRAND_HIDE_AT) {
+      next = false;
+    } else if (!brandCompact && root.scrollTop >= BRAND_SHOW_AT) {
+      next = true;
+    }
+
+    if (next === brandCompact && root.classList.contains('brand-compact') === next) {
+      brand.setAttribute('aria-hidden', next ? 'false' : 'true');
+      return;
+    }
+
+    brandCompact = next;
+    root.classList.toggle('brand-compact', next);
+    brand.setAttribute('aria-hidden', next ? 'false' : 'true');
+  }
+
+  function onBrandScroll() {
+    if (brandRaf) return;
+    brandRaf = requestAnimationFrame(() => {
+      brandRaf = 0;
+      updateBrandShrink();
+    });
+  }
+
+  function bindBrandShrink(root) {
+    if (!root || brandScrollBound) return;
+    brandScrollBound = true;
+    root.addEventListener('scroll', onBrandScroll, { passive: true });
+    updateBrandShrink();
   }
 
   function clamp(n, min, max) {
@@ -145,6 +193,7 @@
     const open = detailsAreOpen();
     root.classList.toggle('details-open', open);
     if (open && expanded) applyExpanded(false);
+    updateBrandShrink();
   }
 
   function onToggleClick(e) {
@@ -161,6 +210,7 @@
       const wasOpen = root.classList.contains('details-open');
       root.classList.toggle('details-open', open);
       if (open && !wasOpen) applyExpanded(false);
+      updateBrandShrink();
     });
     DETAIL_IDS.forEach((id) => {
       const el = document.getElementById(id);
@@ -180,11 +230,13 @@
     applyExpanded(false);
     observe();
     bindResizeHandles();
+    bindBrandShrink(sidebar());
     await loadSavedWidths();
     if (!window._sidebarDetailsResizeBound) {
       window._sidebarDetailsResizeBound = true;
       window.addEventListener('resize', () => {
         const root = sidebar();
+        updateBrandShrink();
         if (!root || !detailsAreOpen()) return;
         const panel = DETAIL_IDS
           .map((id) => document.getElementById(id))

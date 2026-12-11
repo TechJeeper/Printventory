@@ -8,7 +8,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
-const { applyFolderTagsToModels, shouldAutoTagNewScanFiles } = require('../folder-tags');
+const { applyFolderTagsToModels, shouldAutoTagNewScanFiles, findTagIdByName, ensureTagId } = require('../folder-tags');
 
 function test(name, fn) {
   try {
@@ -81,6 +81,31 @@ test('folder tags are added for new files and do not remove existing tags', () =
   const again = applyFolderTagsToModels(db, [filePath], 2);
   assert.deepStrictEqual(again, { updated: 0, tagsAdded: 0 });
   assert.deepStrictEqual(tagsFor(db, filePath), ['Bagel Slicer', 'Handmade', 'Kitchen']);
+  db.close();
+});
+
+test('folder tags prefer the exact-case tag when case variants exist (#132)', () => {
+  const db = createDb();
+  const lower = db.prepare('INSERT INTO tags (name) VALUES (?)').run('kitchen').lastInsertRowid;
+  const upper = db.prepare('INSERT INTO tags (name) VALUES (?)').run('Kitchen').lastInsertRowid;
+  const filePath = path.join('C:', 'Lib', 'Kitchen', 'cup.stl');
+  db.prepare('INSERT INTO models (filePath, fileName) VALUES (?, ?)').run(filePath, 'cup.stl');
+  applyFolderTagsToModels(db, [filePath], 1);
+  assert.deepStrictEqual(tagsFor(db, filePath), ['Kitchen']);
+  assert.strictEqual(findTagIdByName(db, 'Kitchen'), Number(upper));
+  assert.strictEqual(findTagIdByName(db, 'kitchen'), Number(lower));
+  // No exact match: oldest case variant wins.
+  assert.strictEqual(findTagIdByName(db, 'KITCHEN'), Number(lower));
+  db.close();
+});
+
+test('ensureTagId reuses a tag that differs only by case (#132)', () => {
+  const db = createDb();
+  const id = db.prepare('INSERT INTO tags (name) VALUES (?)').run('garden').lastInsertRowid;
+  assert.strictEqual(ensureTagId(db, 'Garden'), Number(id));
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM tags').get().n, 1);
+  const fresh = ensureTagId(db, 'Household');
+  assert.strictEqual(db.prepare('SELECT name FROM tags WHERE id = ?').get(fresh).name, 'Household');
   db.close();
 });
 

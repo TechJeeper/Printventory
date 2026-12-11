@@ -160,6 +160,19 @@ test('an unchanged window does not ask for another reposition', () => {
   }
 });
 
+test('detailed column count leaves room for the gaps so the first card is not clipped', () => {
+  // 2120px available, 300px cards, 20px gap: 7 cards + 6 gaps = 2220px, too wide.
+  assert.strictEqual(gridRefresh.detailedColumnCount(2120, 300, 20), 6);
+  // Exactly 7 cards + 6 gaps fits.
+  assert.strictEqual(gridRefresh.detailedColumnCount(2220, 300, 20), 7);
+  for (let width = 300; width <= 4000; width += 7) {
+    const cols = gridRefresh.detailedColumnCount(width, 300, 20);
+    const used = cols * 300 + (cols - 1) * 20;
+    if (cols > 1) assert.ok(used <= width, `width ${width}: ${cols} columns need ${used}px`);
+  }
+  assert.strictEqual(gridRefresh.detailedColumnCount(100, 300, 20), 1);
+});
+
 (async () => {
   let failed = 0;
   for (const entry of tests) {

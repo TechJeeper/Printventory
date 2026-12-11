@@ -1,6 +1,6 @@
 {
   "name": "printventory",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "description": "Printventory",
   "main": "main.js",
   "scripts": {
@@ -66,7 +66,6 @@
     "test:print-queue": "node print-queue.test.js",
     "test:undo-stack": "node undo-stack.test.js",
     "test:maintenance-notify": "node maintenance-notify.test.js",
-    "test:inbox-upload": "node inbox-upload-lib.test.js",
     "test:toast-lib": "node toast-lib.test.js",
     "test:brainstorm": "node path-display.test.js && node parent-safety.test.js && node dedup-ignores.test.js && node move-detect.test.js && node gcode-index.test.js && node filament-cost.test.js && node maintenance-notify.test.js && node inbox-upload-lib.test.js && node soft-delete.test.js && node print-stats.test.js && node print-queue.test.js && node undo-stack.test.js && node delete-model-file.test.js",
     "test:scheduled-backup": "node scheduled-backup.test.js",

@@ -136,36 +136,52 @@
     </div>
   </section>
   <div class="sidebar">
+    <div class="sidebar-brand-hero" id="sidebar-brand-hero">
+      <div id="logo-wrap">
+        <img src="logo.png" alt="Printventory Logo" id="logo">
+      </div>
+      <div class="model-stats model-stats-expanded">
+        <div id="view-count" class="model-count">0 models in view</div>
+        <div id="total-count" class="model-count">0 models total</div>
+      </div>
+    </div>
+    <div class="sidebar-pin" id="sidebar-pin">
+      <div class="sidebar-brand" id="sidebar-brand" aria-hidden="true">
+        <div class="sidebar-brand-mark-wrap">
+          <span class="sidebar-brand-mark"></span>
+          <span id="maintenance-badge" hidden title="Maintenance reminders due">0</span>
+        </div>
+        <div class="sidebar-brand-meta">
+          <div class="sidebar-brand-title">Printventory</div>
+          <div class="model-stats model-stats-compact">
+            <span class="model-count" data-brand-view-count>0 models in view</span>
+            <span class="model-count" data-brand-total-count>0 models total</span>
+          </div>
+        </div>
+      </div>
+      <div class="icon-buttons-container">
+        <button id="dup-button" class="icon-button" title="De-Dup">
+          <img src="dup.png" alt="De-Dup">
+        </button>
+        <button id="collections-button" class="icon-button" title="Collections">
+          <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/><rect x="3" y="4" width="18" height="16" rx="2"/></svg>
+        </button>
+        <button id="tag-button" class="icon-button" title="Tag - Tag Manager">
+          <img src="tag.png" alt="Tag Manager">
+        </button>
+        <button id="filament-button" class="icon-button" title="Filament - Filament Manager">
+          <img src="filament.png" alt="Filament Manager">
+        </button>
+        <button id="printer-button" class="icon-button" title="Printer - Printer Manager">
+          <img src="printer.png" alt="Printer Manager">
+        </button>
+        <button id="roulette-button" class="icon-button" title="Roulette - Print Roulette">
+          <img src="roulette.png" alt="Print Roulette">
+        </button>
+      </div>
+    </div>
     <div class="sidebar-chrome">
-    <div id="logo-wrap">
-      <img src="logo.png" alt="Printventory Logo" id="logo">
-      <span id="maintenance-badge" hidden title="Maintenance reminders due">0</span>
-    </div>
-    <div class="model-stats">
-      <div id="view-count" class="model-count">0 models in view</div>
-      <div id="total-count" class="model-count">0 models total</div>
-    </div>
     <div id="maintenance-banner" hidden></div>
-    <div class="icon-buttons-container">
-      <button id="dup-button" class="icon-button" title="De-Dup">
-        <img src="dup.png" alt="De-Dup">
-      </button>
-      <button id="collections-button" class="icon-button" title="Collections">
-        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/><rect x="3" y="4" width="18" height="16" rx="2"/></svg>
-      </button>
-      <button id="tag-button" class="icon-button" title="Tag - Tag Manager">
-        <img src="tag.png" alt="Tag Manager">
-      </button>
-      <button id="filament-button" class="icon-button" title="Filament - Filament Manager">
-        <img src="filament.png" alt="Filament Manager">
-      </button>
-      <button id="printer-button" class="icon-button" title="Printer - Printer Manager">
-        <img src="printer.png" alt="Printer Manager">
-      </button>
-      <button id="roulette-button" class="icon-button" title="Roulette - Print Roulette">
-        <img src="roulette.png" alt="Print Roulette">
-      </button>
-    </div>
     <button id="scan-directory-button">Scan Directory</button>
     <button id="scan-stl-home-button" class="secondary-button" style="display: none;">Scan STL Home</button>
     <button id="view-library-button">View Entire Library</button>
@@ -1947,11 +1963,12 @@
                 <option value="modern-orange">Modern Orange</option>
                 <option value="modern-pink">Modern Pink</option>
                 <option value="dark-minimal">Dark Minimal</option>
+                <option value="low-contrast">Low Contrast</option>
                 <option value="custom">Custom…</option>
               </select>
               <input type="color" id="accent-color-custom" value="#00d4ff" title="Custom accent color" aria-label="Custom accent color">
             </div>
-            <div class="setting-description">Accent color for buttons and highlights</div>
+            <div class="setting-description">Accent for buttons and highlights. Low Contrast also softens surfaces and text.</div>
           </div>
           <div class="form-group">
             <label for="path-display-mode">Path on cards</label>

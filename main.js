@@ -40,7 +40,7 @@ const {
   isExcludedPath
 } = require('./scan-skip');
 const { clampFolderLevels } = require('./library-context');
-const { applyFolderTagsToModels: applyFolderTagsInDb, shouldAutoTagNewScanFiles } = require('./folder-tags');
+const { applyFolderTagsToModels: applyFolderTagsInDb, shouldAutoTagNewScanFiles, findTagIdByName, ensureTagId } = require('./folder-tags');
 const { repairModelTags } = require('./db-repair');
 const { unlinkLibraryFile, trashLibraryFile, buildDeleteSummary } = require('./delete-model-file');
 const scheduledBackup = require('./scheduled-backup');
@@ -1982,7 +1982,8 @@ function resolveTagForMcp(args) {
   }
   const name = String(args.name || '').trim();
   if (!name) throw new Error('Provide tag id or name');
-  const tag = cachedPrepare('SELECT id, name FROM tags WHERE name = ? COLLATE NOCASE').get(name);
+  const tagId = findTagIdByName(db, name);
+  const tag = tagId == null ? null : cachedPrepare('SELECT id, name FROM tags WHERE id = ?').get(tagId);
   if (!tag) throw new Error(`Tag not found: ${name}`);
   return tag;
 }
@@ -1991,25 +1992,37 @@ function renameTagForMcp(args) {
   const tag = resolveTagForMcp(args);
   const newName = String(args && args.newName || '').trim();
   if (!newName) throw new Error('newName is required');
-  if (newName.toLowerCase() === String(tag.name).toLowerCase()) {
-    if (newName !== tag.name) {
-      cachedPrepare('UPDATE tags SET name = ? WHERE id = ?').run(newName, tag.id);
-    }
-    return { success: true, id: tag.id, name: newName, merged: false };
-  }
-  const existing = cachedPrepare('SELECT id, name FROM tags WHERE name = ? COLLATE NOCASE').get(newName);
-  if (existing && existing.id !== tag.id) {
+  // Every other tag spelled like newName in any case is merged in, so a
+  // case-only rename such as kitchen -> Kitchen also merges the pair (#132).
+  const others = cachedPrepare(
+    'SELECT id, name FROM tags WHERE name = ? COLLATE NOCASE AND id != ? ORDER BY (name = ?) DESC, id ASC'
+  ).all(newName, tag.id, newName);
+  if (others.length) {
+    const survivor = others[0];
+    const merged = [tag, ...others.slice(1)];
     db.transaction(() => {
-      const rows = cachedPrepare('SELECT model_id FROM model_tags WHERE tag_id = ?').all(tag.id);
-      const insert = db.prepare('INSERT OR IGNORE INTO model_tags (model_id, tag_id) VALUES (?, ?)');
-      for (const row of rows) insert.run(row.model_id, existing.id);
-      cachedPrepare('DELETE FROM model_tags WHERE tag_id = ?').run(tag.id);
-      cachedPrepare('DELETE FROM tags WHERE id = ?').run(tag.id);
-      if (existing.name !== newName) {
-        cachedPrepare('UPDATE tags SET name = ? WHERE id = ?').run(newName, existing.id);
+      const insert = cachedPrepare('INSERT OR IGNORE INTO model_tags (model_id, tag_id) VALUES (?, ?)');
+      for (const gone of merged) {
+        const rows = cachedPrepare('SELECT model_id FROM model_tags WHERE tag_id = ?').all(gone.id);
+        for (const row of rows) insert.run(row.model_id, survivor.id);
+        cachedPrepare('DELETE FROM model_tags WHERE tag_id = ?').run(gone.id);
+        cachedPrepare('DELETE FROM tags WHERE id = ?').run(gone.id);
+      }
+      if (survivor.name !== newName) {
+        cachedPrepare('UPDATE tags SET name = ? WHERE id = ?').run(newName, survivor.id);
       }
     })();
-    return { success: true, id: existing.id, name: newName, merged: true, deletedId: tag.id };
+    return {
+      success: true,
+      id: survivor.id,
+      name: newName,
+      merged: true,
+      deletedId: tag.id,
+      deletedIds: merged.map((t) => t.id)
+    };
+  }
+  if (newName === tag.name) {
+    return { success: true, id: tag.id, name: newName, merged: false };
   }
   cachedPrepare('UPDATE tags SET name = ? WHERE id = ?').run(newName, tag.id);
   return { success: true, id: tag.id, name: newName, merged: false };
@@ -5263,7 +5276,43 @@ async function scanDirectoryHandler(event, directoryPath, options = {}) {
         return;
       }
       
-      const worker = new Worker(workerPath);
+      // Capture stderr so unexpected worker crashes surface a useful message
+      // instead of only "Worker stopped with exit code 1".
+      const worker = new Worker(workerPath, { stderr: true });
+      let workerStderr = '';
+      if (worker.stderr) {
+        worker.stderr.setEncoding('utf8');
+        worker.stderr.on('data', (chunk) => {
+          workerStderr += chunk;
+          if (workerStderr.length > 4000) {
+            workerStderr = workerStderr.slice(-4000);
+          }
+        });
+      }
+
+      // worker.terminate() always exits with code 1. Post-scan cleanup awaits after
+      // terminate, so an unguarded 'exit' handler used to reject successful rescans
+      // with "Worker stopped with exit code 1" (race). Settle once; ignore intentional exits.
+      let scanSettled = false;
+      let intentionalWorkerStop = false;
+      const stopScanWorker = () => {
+        intentionalWorkerStop = true;
+        try { worker.terminate(); } catch (_) { /* already gone */ }
+      };
+      const settleScan = (fn, value) => {
+        if (scanSettled) return;
+        scanSettled = true;
+        fn(value);
+      };
+      const resolveScan = (value) => settleScan(resolve, value);
+      const rejectScan = (err) => settleScan(reject, err);
+      const rejectScanFromExit = (code) => {
+        const stderrTail = workerStderr.trim();
+        const detail = stderrTail
+          ? `\n${stderrTail.split(/\r?\n/).slice(-8).join('\n')}`
+          : '';
+        rejectScan(new Error(`Worker stopped with exit code ${code}${detail}`));
+      };
 
       // Preserve existing hash when scan doesn't provide one (worker sends null to avoid slow scans).
       // Otherwise every scan would overwrite hashes with '' and trigger full hash regeneration on each start.
@@ -5424,7 +5473,7 @@ async function scanDirectoryHandler(event, directoryPath, options = {}) {
             const skippedDueToSize = Number(message.result.skippedDueToSize) || 0;
             const allFilePaths = files.map(f => f.filePath);
 
-            worker.terminate();
+            stopScanWorker();
 
             // Remove remaining missing/skipped library rows (moves already consumed)
             try {
@@ -5466,7 +5515,7 @@ async function scanDirectoryHandler(event, directoryPath, options = {}) {
               }
             }
 
-            resolve({ files, totalFiles, newFilesCount, skippedDueToSize });
+            resolveScan({ files, totalFiles, newFilesCount, skippedDueToSize });
 
             scheduleBackgroundHashGeneration('scan-directory');
 
@@ -5480,25 +5529,26 @@ async function scanDirectoryHandler(event, directoryPath, options = {}) {
               }
             }, 100);
           } catch (error) {
-            worker.terminate();
-            reject(error);
+            stopScanWorker();
+            rejectScan(error);
           }
         } else if (message.type === 'error') {
-          worker.terminate();
-          reject(new Error(message.error));
+          stopScanWorker();
+          rejectScan(new Error(message.error));
         }
       });
 
       // Handle worker errors
       worker.on('error', (error) => {
-        worker.terminate();
-        reject(error);
+        stopScanWorker();
+        rejectScan(error);
       });
 
-      // Handle worker exit
+      // Handle unexpected worker exit (ignore intentional terminate / already settled)
       worker.on('exit', (code) => {
+        if (intentionalWorkerStop || scanSettled) return;
         if (code !== 0) {
-          reject(new Error(`Worker stopped with exit code ${code}`));
+          rejectScanFromExit(code);
         }
       });
 
@@ -6581,8 +6631,9 @@ ipcHandlerRegistry.set('get-all-tags', getAllTagsHandler);
 
 async function saveTagHandler(event, tagName) {
   try {
-    cachedPrepare('INSERT OR IGNORE INTO tags (name) VALUES (?)').run(tagName);
-    return cachedPrepare('SELECT id, name FROM tags WHERE name = ?').get(tagName);
+    // Matches an existing tag in any case (#132).
+    const tagId = ensureTagId(db, String(tagName || '').trim() || tagName);
+    return cachedPrepare('SELECT id, name FROM tags WHERE id = ?').get(tagId);
   } catch (error) {
     console.error('Error saving tag:', error);
     throw error;
@@ -11430,8 +11481,6 @@ function applyTagsToModelPaths(filePaths, change) {
     return { requested: paths.length, updated: 0, missing: 0 };
   }
 
-  const insertTag = db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)');
-  const getTagId = db.prepare('SELECT id FROM tags WHERE name = ?');
   const insertLink = db.prepare('INSERT OR IGNORE INTO model_tags (model_id, tag_id) VALUES (?, ?)');
   const deleteLink = db.prepare('DELETE FROM model_tags WHERE model_id = ? AND tag_id = ?');
   const clearNew = db.prepare('UPDATE models SET isNew = 0 WHERE id = ? AND isNew != 0');
@@ -11441,14 +11490,12 @@ function applyTagsToModelPaths(filePaths, change) {
   const run = db.transaction(() => {
     const addIds = [];
     for (const name of addNames) {
-      insertTag.run(name);
-      const row = getTagId.get(name);
-      if (row) addIds.push(row.id);
+      addIds.push(ensureTagId(db, name));
     }
     const removeIds = [];
     for (const name of removeNames) {
-      const row = getTagId.get(name);
-      if (row) removeIds.push(row.id);
+      const id = findTagIdByName(db, name);
+      if (id != null) removeIds.push(id);
     }
 
     for (let i = 0; i < paths.length; i += TAG_PATH_BIND_CHUNK) {
@@ -15488,10 +15535,7 @@ async function updateModelsBatch(modelDataBatch) {
       `);
 
       const deleteTagsStmt = db.prepare('DELETE FROM model_tags WHERE model_id = ?');
-      const getTagIdStmt = db.prepare('SELECT id FROM tags WHERE name = ?');
       const insertTagStmt = db.prepare('INSERT OR IGNORE INTO model_tags (model_id, tag_id) VALUES (?, ?)');
-      const insertTagNameStmt = db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)');
-      const getTagIdAfterInsertStmt = db.prepare('SELECT id FROM tags WHERE name = ?');
 
       for (let i = 0; i < modelDataBatch.length; i++) {
         const modelData = modelDataBatch[i];
@@ -15599,12 +15643,8 @@ async function updateModelsBatch(modelDataBatch) {
             const trimmedTagName = tagName.trim();
             
             // Get or create tag
-            let tagResult = getTagIdStmt.get(trimmedTagName);
-            if (!tagResult) {
-              // Tag doesn't exist, create it
-              insertTagNameStmt.run(trimmedTagName);
-              tagResult = getTagIdAfterInsertStmt.get(trimmedTagName);
-            }
+            // Matches an existing tag in any case (#132).
+            const tagResult = { id: ensureTagId(db, trimmedTagName) };
             
             if (tagResult) {
               insertTagStmt.run(modelId, tagResult.id);
@@ -15966,11 +16006,9 @@ async function saveModel(modelData) {
                 try {
                   console.log(`Processing tag: "${trimmedTagName}"`);
                   
-                  // First ensure the tag exists in the tags table
-                  cachedPrepare('INSERT OR IGNORE INTO tags (name) VALUES (?)').run(trimmedTagName);
+                  // Matches an existing tag in any case (#132).
                   
-                  // Get the tag ID directly
-                  const tagRow = cachedPrepare('SELECT id FROM tags WHERE name = ?').get(trimmedTagName);
+                  const tagRow = { id: ensureTagId(db, trimmedTagName) };
                   
                   if (tagRow && tagRow.id) {
                     console.log(`Found tag ID ${tagRow.id} for "${trimmedTagName}"`);
@@ -16010,8 +16048,7 @@ async function saveModel(modelData) {
                   if (tagName && typeof tagName === 'string' && tagName.trim() !== '') {
                     const trimmedTagName = tagName.trim();
                     try {
-                      cachedPrepare('INSERT OR IGNORE INTO tags (name) VALUES (?)').run(trimmedTagName);
-                      const tagRow = cachedPrepare('SELECT id FROM tags WHERE name = ?').get(trimmedTagName);
+                      const tagRow = { id: ensureTagId(db, trimmedTagName) };
                       if (tagRow && tagRow.id) {
                         cachedPrepare('INSERT OR IGNORE INTO model_tags (model_id, tag_id) VALUES (?, ?)').run(modelId, tagRow.id);
                       }
