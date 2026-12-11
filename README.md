@@ -1061,7 +1061,7 @@ Contributions are welcome! Please feel free to submit a Pull Request. When contr
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-**What gets signed:** the Windows installer (`Printventory-Setup-<version>.exe`), built from this repository's source on [GitLab.com CI](https://gitlab.com/techjeeperdesigns/printventory) (a mirror of this repository) and signed through SignPath. Microsoft Store builds are signed by Microsoft. macOS, Linux and Docker builds are not covered by this program yet. Every release is approved by hand before it is signed.
+**What gets signed:** the Windows installer (`Printventory-Setup-<version>.exe`), built from this repository's source by [GitHub Actions](.github/workflows/sign-desktop.yml) and signed through SignPath. Microsoft Store builds are signed by Microsoft. macOS, Linux and Docker builds are not covered by this program yet. Every release is approved by hand before it is signed.
 
 **Team roles:**
 - Committers and reviewers: [Cody Dean (TechJeeper)](https://github.com/TechJeeper). Pull requests from outside contributors are reviewed by a committer before merging.
