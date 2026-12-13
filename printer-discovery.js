@@ -949,12 +949,20 @@ function queryBambuStatus(printer, timeoutMs = 7000) {
   return new Promise((resolve) => {
     let settled = false;
     let connected = false;
+    let deadline = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (deadline) clearTimeout(deadline);
       try { socket.destroy(); } catch (_) { /* already closed */ }
       resolve(result);
     };
+    const timedOutResult = () => (connected
+      ? { supported: true, state: 'online', label: 'Online' }
+      : { supported: true, state: 'offline', label: 'Offline' });
+    // socket.setTimeout below is an idle timeout: a printer that keeps sending reports without
+    // gcode_state resets it forever. This caps the whole query.
+    deadline = setTimeout(() => finish(timedOutResult()), timeoutMs * 2);
 
     const socket = tls.connect({
       host,
@@ -1010,10 +1018,9 @@ function queryBambuStatus(printer, timeoutMs = 7000) {
     });
 
     socket.on('error', () => finish({ supported: true, state: 'offline', label: 'Offline' }));
-    socket.setTimeout(timeoutMs, () => {
-      if (connected) finish({ supported: true, state: 'online', label: 'Online' });
-      else finish({ supported: true, state: 'offline', label: 'Offline' });
-    });
+    // A clean close without 'error' would otherwise leave the promise pending.
+    socket.on('close', () => finish(timedOutResult()));
+    socket.setTimeout(timeoutMs, () => finish(timedOutResult()));
   });
 }
 

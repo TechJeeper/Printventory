@@ -70,8 +70,29 @@ function deductGrams(db, filamentId, grams) {
   }
   const row = db.prepare('SELECT remaining_weight_g FROM filaments WHERE id = ?').get(id);
   if (!row) return { ok: false };
+  if (row.remaining_weight_g == null) return { ok: true, skipped: true, deducted: 0 };
+  const current = Number(row.remaining_weight_g);
+  const next = Math.max(0, current - g);
+  db.prepare('UPDATE filaments SET remaining_weight_g = ? WHERE id = ?').run(next, id);
+  // deducted can be less than grams when the spool hits 0; it is what a later restore gives back.
+  return { ok: true, remaining_weight_g: next, deducted: current - next };
+}
+
+// Give back grams taken by deductGrams (e.g. a deleted print event), never past the spool weight.
+function restoreGrams(db, filamentId, grams) {
+  ensureSchema(db);
+  const id = Number(filamentId);
+  const g = Number(grams);
+  if (!Number.isInteger(id) || id <= 0 || !Number.isFinite(g) || g <= 0) {
+    return { ok: false };
+  }
+  const row = db.prepare('SELECT remaining_weight_g, spool_weight_g FROM filaments WHERE id = ?').get(id);
+  if (!row) return { ok: false };
   if (row.remaining_weight_g == null) return { ok: true, skipped: true };
-  const next = Math.max(0, Number(row.remaining_weight_g) - g);
+  let next = Number(row.remaining_weight_g) + g;
+  if (row.spool_weight_g != null && Number.isFinite(Number(row.spool_weight_g))) {
+    next = Math.min(next, Math.max(Number(row.spool_weight_g), Number(row.remaining_weight_g)));
+  }
   db.prepare('UPDATE filaments SET remaining_weight_g = ? WHERE id = ?').run(next, id);
   return { ok: true, remaining_weight_g: next };
 }
@@ -87,7 +108,7 @@ function deductFilamentUsage(db, filamentIds, gramsTotal) {
     const result = deductGrams(db, id, per);
     if (result.ok) {
       const row = db.prepare('SELECT id, remaining_weight_g, price_per_kg FROM filaments WHERE id = ?').get(id);
-      if (row) results.push(row);
+      if (row) results.push({ ...row, deducted: result.deducted || 0 });
     }
   }
   return results;
@@ -142,6 +163,7 @@ module.exports = {
   normalizeCostFields,
   applyCostFields,
   deductGrams,
+  restoreGrams,
   deductFilamentUsage,
   librarySpend,
   lowStockFilaments

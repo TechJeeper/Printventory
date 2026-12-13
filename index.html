@@ -605,6 +605,10 @@
         </div>
       </div>
       <div class="bundle-details-stats" id="bundle-details-stats"></div>
+      <div class="form-group" id="bundle-notes-group" hidden>
+        <label for="bundle-notes">Notes:</label>
+        <textarea id="bundle-notes" class="bundle-notes" rows="4" placeholder="Notes for this parent model (saved automatically)"></textarea>
+      </div>
       <div class="form-group">
         <label>Tags:</label>
         <div class="tags-container">
@@ -1250,14 +1254,14 @@
     <dialog id="file-type-settings-dialog" class="modal">
       <form method="dialog">
         <h3>File Type Settings</h3>
-        <p class="warning-text">Warning: Enabling ZIP archive support may significantly impact scanning performance, especially with large archives or directories containing many ZIP files. ZIP files will be opened and scanned during directory scans, which can be slow and memory-intensive.</p>
+        <p class="warning-text">Warning: Enabling archive support may significantly impact scanning performance, especially with large archives or directories containing many archives. ZIP, RAR and 7Z files will be opened and scanned during directory scans, which can be slow and memory-intensive.</p>
         <div class="settings-group">
           <h4>Supported File Types</h4>
           <div class="form-group checkbox-container">
             <input type="checkbox" id="enable-zip-archives">
-            <label for="enable-zip-archives">Enable ZIP Archive Support:</label>
+            <label for="enable-zip-archives">Enable Archive Support (ZIP, RAR, 7Z):</label>
           </div>
-          <p class="setting-description">When enabled, Printventory will scan inside ZIP files for 3D models (STL and 3MF files). Each model found within a ZIP file will be indexed separately.</p>
+          <p class="setting-description">When enabled, Printventory will scan inside ZIP, RAR and 7Z files for 3D models. Each model found within an archive will be indexed separately.</p>
         </div>
         <div class="settings-group">
           <h4>Additional file types to discover during scan</h4>
@@ -1276,6 +1280,7 @@
             <div class="scan-file-type-option"><input type="checkbox" id="scan-type-f3z"><label for="scan-type-f3z">F3Z (.f3z)</label></div>
             <div class="scan-file-type-option"><input type="checkbox" id="scan-type-gcode"><label for="scan-type-gcode">G-code (.gcode)</label></div>
             <div class="scan-file-type-option"><input type="checkbox" id="scan-type-igs"><label for="scan-type-igs">IGES (.igs/.iges)</label><span class="file-type-thumb-mark" role="img" aria-label="Thumbnail" title="3D thumbnail for .igs and .iges"></span></div>
+            <div class="scan-file-type-option"><input type="checkbox" id="scan-type-lyl"><label for="scan-type-lyl">Layerling (.lyl)</label><span class="file-type-thumb-mark" role="img" aria-label="Thumbnail" title="Thumbnail from the embedded image, or a 3D render of the STL sources inside the project"></span></div>
             <div class="scan-file-type-option"><input type="checkbox" id="scan-type-lys"><label for="scan-type-lys">LYS/LYT (.lys/.lyt)</label><span class="file-type-thumb-mark" role="img" aria-label="Thumbnail" title="Thumbnail for .lys from the embedded preview or a 3D render. .lyt shows a type label."></span></div>
             <div class="scan-file-type-option"><input type="checkbox" id="scan-type-obj"><label for="scan-type-obj">OBJ (.obj)</label><span class="file-type-thumb-mark" role="img" aria-label="Thumbnail" title="3D thumbnail"></span></div>
             <div class="scan-file-type-option"><input type="checkbox" id="scan-type-ply"><label for="scan-type-ply">PLY (.ply)</label><span class="file-type-thumb-mark" role="img" aria-label="Thumbnail" title="3D thumbnail"></span></div>
@@ -1957,13 +1962,13 @@
             <label for="ui-theme">Accent:</label>
             <div class="setting-color-row">
               <select id="ui-theme">
-                <option value="modern-cyan">Modern Cyan (Default)</option>
+                <option value="modern-cyan">Modern Cyan</option>
                 <option value="modern-purple">Modern Purple</option>
                 <option value="modern-green">Modern Green</option>
                 <option value="modern-orange">Modern Orange</option>
                 <option value="modern-pink">Modern Pink</option>
                 <option value="dark-minimal">Dark Minimal</option>
-                <option value="low-contrast">Low Contrast</option>
+                <option value="low-contrast">Low Contrast (Default)</option>
                 <option value="custom">Custom…</option>
               </select>
               <input type="color" id="accent-color-custom" value="#00d4ff" title="Custom accent color" aria-label="Custom accent color">

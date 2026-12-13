@@ -13,6 +13,25 @@ function escapeHtml(text) {
   return div.innerHTML;
 }
 
+/** escapeHtml does not escape quotes; use this inside attribute values (data-path, title, ...). */
+function escapeHtmlAttr(text) {
+  return String(text == null ? '' : text)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** True for an archive container path or name (.zip, .rar, .7z), not an entry inside one. */
+function isArchiveFileName(name) {
+  return /\.(zip|rar|7z)$/i.test(String(name || ''));
+}
+
+/** "ZIP" / "RAR" / "7Z" for an `archive::entry` path; "ZIP" when unknown. */
+function archiveTypeLabel(filePath) {
+  const archivePart = String(filePath || '').split('::')[0];
+  const m = /\.(zip|rar|7z)$/i.exec(archivePart);
+  return m ? m[1].toUpperCase() : 'ZIP';
+}
+
 /** Normalize #rgb / #rrggbb to lowercase #rrggbb, or null if not a hex color. */
 function parseHexColor(hex) {
   if (!hex || typeof hex !== 'string') return null;
@@ -437,6 +456,7 @@ const FILE_TYPE_CATALOG_FALLBACK = [
   { id: 'f3z', label: 'F3Z (.f3z)' },
   { id: 'gcode', label: 'G-code (.gcode)' },
   { id: 'igs', label: 'IGES (.igs/.iges)' },
+  { id: 'lyl', label: 'Layerling (.lyl)' },
   { id: 'lys', label: 'LYS/LYT (.lys/.lyt)' },
   { id: 'obj', label: 'OBJ (.obj)' },
   { id: 'ply', label: 'PLY (.ply)' },
@@ -457,6 +477,9 @@ async function getFileTypesCatalogForUi() {
   return FILE_TYPE_CATALOG_FALLBACK;
 }
 
+// Optional scan file types shown as checkboxes (#scan-type-<id>) in File Type Settings.
+const ADDITIONAL_SCAN_TYPE_IDS = ['3ds', 'amf', 'blender', 'chitubox', 'dae', 'dxf', 'dwg', 'fbx', 'f3d', 'f3z', 'gcode', 'igs', 'lyl', 'lys', 'obj', 'ply', 'step', 'svg', 'voxl', 'x3d'];
+
 // File Type Settings: expose save early so Save button onclick works in Docker/server (before DOMContentLoaded block runs)
 window._fileTypeSettingsSaving = false;
 window.saveFileTypeSettingsFromDialog = async function saveFileTypeSettingsFromDialog() {
@@ -472,7 +495,6 @@ window.saveFileTypeSettingsFromDialog = async function saveFileTypeSettingsFromD
       if (previousRaw) previousIds = JSON.parse(previousRaw);
     } catch (e) { /* ignore */ }
 
-    const ADDITIONAL_SCAN_TYPE_IDS = ['3ds', 'amf', 'blender', 'chitubox', 'dae', 'dxf', 'dwg', 'fbx', 'f3d', 'f3z', 'gcode', 'igs', 'lys', 'obj', 'ply', 'step', 'svg', 'voxl', 'x3d'];
     const selectedScanTypes = [];
     for (const id of ADDITIONAL_SCAN_TYPE_IDS) {
       const el = dialogEl.querySelector('#scan-type-' + id) || document.getElementById('scan-type-' + id);
@@ -2248,19 +2270,19 @@ function getModelColor() {
 }
 
 // Extensions that are valid for library (scan/add). Used for isValidFile.
-const EXTENSIONS_VALID_FOR_LIBRARY = new Set(['.stl', '.3mf', '.3ds', '.amf', '.blender', '.chitubox', '.dae', '.dxf', '.dwg', '.fbx', '.f3d', '.f3z', '.gcode', '.igs', '.iges', '.lys', '.lyt', '.obj', '.ply', '.step', '.stp', '.svg', '.voxl', '.x3d']);
+const EXTENSIONS_VALID_FOR_LIBRARY = new Set(['.stl', '.3mf', '.3ds', '.amf', '.blender', '.chitubox', '.dae', '.dxf', '.dwg', '.fbx', '.f3d', '.f3z', '.gcode', '.igs', '.iges', '.lys', '.lyt', '.lyl', '.obj', '.ply', '.step', '.stp', '.svg', '.voxl', '.x3d']);
 
 function isRenderable3dExtension(extension) {
   const ext = (extension || '').toLowerCase().replace(/^\./, '');
   return ext === 'stl' || ext === '3mf' || ext === 'obj' || ext === 'ply'
-    || ext === 'step' || ext === 'stp' || ext === 'lys' || ext === 'igs' || ext === 'iges';
+    || ext === 'step' || ext === 'stp' || ext === 'lys' || ext === 'lyl' || ext === 'igs' || ext === 'iges';
 }
 
 // Map file extension (with or without dot) to label for typed placeholder
 const EXTENSION_TO_PLACEHOLDER_LABEL = {
   '3ds': '3DS', 'amf': 'AMF', 'blender': 'Blender', 'dae': 'DAE', 'dxf': 'DXF', 'dwg': 'DWG',
   'fbx': 'FBX', 'f3d': 'F3D', 'f3z': 'F3Z', 'chitubox': 'ChiTuBox', 'gcode': 'G-code', 'igs': 'IGES', 'iges': 'IGES',
-  'lys': 'LYS', 'lyt': 'LYT', 'obj': 'OBJ', 'ply': 'PLY', 'step': 'STEP', 'stp': 'STEP', 'svg': 'SVG', 'voxl': 'VOXL', 'x3d': 'X3D'
+  'lys': 'LYS', 'lyt': 'LYT', 'lyl': 'LYL', 'obj': 'OBJ', 'ply': 'PLY', 'step': 'STEP', 'stp': 'STEP', 'svg': 'SVG', 'voxl': 'VOXL', 'x3d': 'X3D'
 };
 
 const skippedPreviewCache = new Map();
@@ -2389,7 +2411,7 @@ function generateCorruptedPlaceholder() {
 }
 
 /** True for failure art that must not be persisted (keeps hasThumbnail=0 so Docker can retry). */
-const FAILURE_PLACEHOLDER_EXTS = ['stl', '3mf', 'obj', 'ply', 'step', 'stp', 'lys', 'lyt', 'igs', 'iges', 'f3d', 'chitubox', 'voxl', 'svg', 'f3z'];
+const FAILURE_PLACEHOLDER_EXTS = ['stl', '3mf', 'obj', 'ply', 'step', 'stp', 'lys', 'lyt', 'lyl', 'igs', 'iges', 'f3d', 'chitubox', 'voxl', 'svg', 'f3z'];
 let failurePlaceholderThumbnails = null;
 
 function getFailurePlaceholderThumbnails() {
@@ -2768,9 +2790,9 @@ async function loadModel(filePath, options = {}) {
     
     const fileExtension = actualFilePath.split('.').pop().toLowerCase();
 
-    // Standalone .zip (container only): no 3D model to load — treat like scan zip
-    if (fileExtension === 'zip') {
-      console.log(`[DEBUG] loadModel: Standalone .zip file, skipping 3D load`);
+    // Standalone archive (container only): no 3D model to load — treat like scan zip
+    if (fileExtension === 'zip' || fileExtension === 'rar' || fileExtension === '7z') {
+      console.log(`[DEBUG] loadModel: Standalone .${fileExtension} archive, skipping 3D load`);
       return null;
     }
     
@@ -4357,6 +4379,71 @@ function getCurrentModelFilePath() {
   return '';
 }
 
+// One-line path above the tree: folders stay clickable, the file name is kept visible, and a
+// toggle shows the full tree. Whether the tree is open is remembered between models.
+const PATH_TREE_EXPANDED_KEY = 'printventory.pathTreeExpanded';
+
+function addPathTreeSummary(container, filePath) {
+  const treeItems = [...container.querySelectorAll('.path-tree-item')];
+  container.classList.remove('path-tree-collapsed');
+  if (treeItems.length < 2) return;
+
+  const separator = String(filePath).includes('\\') ? '\\' : '/';
+  const summary = document.createElement('div');
+  summary.className = 'path-tree-summary';
+  summary.title = String(filePath).replace('::', ' › ');
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'path-tree-toggle';
+
+  const crumbs = document.createElement('span');
+  crumbs.className = 'path-tree-crumbs';
+  const dirs = document.createElement('span');
+  dirs.className = 'path-tree-crumb-dirs';
+  const fileEl = document.createElement('span');
+  fileEl.className = 'path-tree-crumb-file';
+
+  treeItems.forEach((item) => {
+    const folder = item.querySelector('.path-tree-folder');
+    if (folder) {
+      const crumb = document.createElement('span');
+      crumb.className = 'path-tree-folder path-tree-crumb';
+      crumb.setAttribute('data-path', folder.getAttribute('data-path') || '');
+      crumb.textContent = folder.textContent;
+      crumb.title = `Open ${folder.getAttribute('data-path') || folder.textContent}`;
+      dirs.appendChild(crumb);
+      dirs.appendChild(document.createTextNode(item.querySelector('.path-tree-zip-icon') ? ' › ' : separator));
+    } else {
+      fileEl.textContent = item.textContent.trim();
+    }
+  });
+  crumbs.appendChild(dirs);
+  crumbs.appendChild(fileEl);
+  summary.appendChild(toggle);
+  summary.appendChild(crumbs);
+  container.insertBefore(summary, container.firstChild);
+
+  const apply = (expanded) => {
+    container.classList.toggle('path-tree-collapsed', !expanded);
+    toggle.textContent = expanded ? '▾' : '▸';
+    toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    toggle.title = expanded ? 'Show the path on one line' : 'Show the full folder tree';
+  };
+  let expanded = false;
+  try { expanded = localStorage.getItem(PATH_TREE_EXPANDED_KEY) === '1'; } catch { /* storage unavailable */ }
+  apply(expanded);
+  const flip = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    expanded = !container.classList.contains('path-tree-collapsed') ? false : true;
+    apply(expanded);
+    try { localStorage.setItem(PATH_TREE_EXPANDED_KEY, expanded ? '1' : '0'); } catch { /* storage unavailable */ }
+  };
+  toggle.addEventListener('click', flip);
+  fileEl.addEventListener('click', flip);
+}
+
 // Render path tree visualization
 function renderPathTree(filePath, containerId) {
   const container = document.getElementById(containerId);
@@ -4364,6 +4451,8 @@ function renderPathTree(filePath, containerId) {
     console.error('Path tree container not found:', containerId);
     return;
   }
+  // "No path available" is a tree row too: never leave it hidden by a collapsed state
+  container.classList.remove('path-tree-collapsed');
   
   if (!filePath) {
     container.innerHTML = '<div class="path-tree-item">No path available</div>';
@@ -4399,7 +4488,7 @@ function renderPathTree(filePath, containerId) {
         // This is the zip file itself
         html += `<div class="path-tree-item" style="margin-left: ${index * 14}px;">
           <span class="path-tree-icon path-tree-zip-icon"></span>
-          <span class="path-tree-folder" data-path="${zipPath}">${segment}</span>
+          <span class="path-tree-folder" data-path="${escapeHtmlAttr(zipPath)}">${escapeHtml(segment)}</span>
         </div>`;
       } else {
         // Regular folder in zip path - ensure it ends with separator
@@ -4409,7 +4498,7 @@ function renderPathTree(filePath, containerId) {
         }
         html += `<div class="path-tree-item" style="margin-left: ${index * 14}px;">
           <span class="path-tree-icon path-tree-folder-icon"></span>
-          <span class="path-tree-folder" data-path="${folderPath}">${segment}</span>
+          <span class="path-tree-folder" data-path="${escapeHtmlAttr(folderPath)}">${escapeHtml(segment)}</span>
         </div>`;
       }
     });
@@ -4425,13 +4514,13 @@ function renderPathTree(filePath, containerId) {
         // This is the file
         html += `<div class="path-tree-item" style="margin-left: ${indentLevel * 14}px;">
           <span class="path-tree-icon path-tree-file-icon"></span>
-          <span class="path-tree-file">${segment}</span>
+          <span class="path-tree-file">${escapeHtml(segment)}</span>
         </div>`;
       } else {
         // Folder within zip entry
         html += `<div class="path-tree-item" style="margin-left: ${indentLevel * 14}px;">
           <span class="path-tree-icon path-tree-folder-icon"></span>
-          <span class="path-tree-folder" data-path="${zipPath}">${segment}</span>
+          <span class="path-tree-folder" data-path="${escapeHtmlAttr(zipPath)}">${escapeHtml(segment)}</span>
         </div>`;
       }
     });
@@ -4460,7 +4549,7 @@ function renderPathTree(filePath, containerId) {
         // This is the file
         html += `<div class="path-tree-item" style="margin-left: ${index * 14}px;">
           <span class="path-tree-icon path-tree-file-icon"></span>
-          <span class="path-tree-file">${segment}</span>
+          <span class="path-tree-file">${escapeHtml(segment)}</span>
         </div>`;
       } else {
         // This is a folder - need to ensure the path ends with a separator for folders
@@ -4472,15 +4561,16 @@ function renderPathTree(filePath, containerId) {
         
         html += `<div class="path-tree-item" style="margin-left: ${index * 14}px;">
           <span class="path-tree-icon path-tree-folder-icon"></span>
-          <span class="path-tree-folder" data-path="${folderPath}">${segment}</span>
+          <span class="path-tree-folder" data-path="${escapeHtmlAttr(folderPath)}">${escapeHtml(segment)}</span>
         </div>`;
       }
     });
   }
   
   container.innerHTML = html;
+  addPathTreeSummary(container, filePath);
   
-  // Add click handlers for all folder elements
+  // Add click handlers for all folder elements (tree rows and the one-line summary)
   container.querySelectorAll('.path-tree-folder').forEach(folderElement => {
     folderElement.addEventListener('click', async (e) => {
       e.preventDefault();
@@ -4829,6 +4919,8 @@ async function showModelDetails(filePath) {
       const colHost = document.getElementById('model-collections-list');
       if (colHost && model.id && window.electron?.getCollectionsForModel) {
         const cols = await window.electron.getCollectionsForModel(model.id);
+        // Another model was opened while this was loading; don't show this model's collections on it.
+        if (detailsEpoch !== modelDetailsEpoch) return;
         colHost.innerHTML = (cols || []).map((c) => `<span class="tag">${String(c.name || '').replace(/</g, '&lt;')}</span>`).join('') || '<span class="feature-muted">Not in a collection — right-click to add</span>';
       } else if (colHost) {
         colHost.innerHTML = '<span class="feature-muted">Not in a collection — right-click to add</span>';
@@ -5633,8 +5725,8 @@ function createDuplicateGroupElement(group, selectedPaths) {
     if (isZipEntry) {
       const zipBadge = document.createElement('span');
       zipBadge.className = 'zip-entry-badge';
-      zipBadge.textContent = 'ZIP';
-      zipBadge.title = 'Model in ZIP archive (cannot be deleted)';
+      zipBadge.textContent = archiveTypeLabel(file.filePath);
+      zipBadge.title = `Model in ${archiveTypeLabel(file.filePath)} archive (cannot be deleted)`;
       filePath.appendChild(zipBadge);
     }
 
@@ -7280,9 +7372,15 @@ window.openSTLHomeDialog = async function() {
   // Bind Save button when dialog opens - run save logic directly so it always works (Docker/server load order)
   const saveBtn = document.getElementById('save-stl-home-button');
   if (saveBtn) {
-    saveBtn.addEventListener('click', async function onSaveClick(e) {
+    // One handler at a time: with { once: true } per open, Cancel + reopen left two handlers (double
+    // save and, in server mode, two concurrent scans), and a failed save removed the only handler.
+    if (saveBtn._stlHomeSaveHandler) saveBtn.removeEventListener('click', saveBtn._stlHomeSaveHandler);
+    saveBtn._stlHomeSaveHandler = async function onSaveClick(e) {
       e.preventDefault();
       e.stopPropagation();
+      // The button's inline onclick already runs saveSTLHomeFromDialog (same logic); this copy is only
+      // the fallback for before that is defined. Running both saved twice and started two scans.
+      if (typeof window.saveSTLHomeFromDialog === 'function') return;
       console.log('[STL Home] Save button clicked');
       const stlDirs = Array.isArray(window._stlHomeDirs) ? window._stlHomeDirs.slice() : [];
       const pathMetaEnabledEl = document.getElementById('stl-home-path-metadata-enabled');
@@ -7325,7 +7423,8 @@ window.openSTLHomeDialog = async function() {
           await window.electron.showMessage('Error', 'Failed to save STL Home: ' + (err.message || String(err)));
         }
       }
-    }, { once: true });
+    };
+    saveBtn.addEventListener('click', saveBtn._stlHomeSaveHandler);
   }
 
   stlHomeDialog.showModal();
@@ -7950,7 +8049,6 @@ async function loadAndShowFileTypeSettings() {
       checkbox.checked = enableZipArchives === '1';
     }
 
-    const ADDITIONAL_SCAN_TYPE_IDS = ['3ds', 'amf', 'blender', 'chitubox', 'dae', 'dxf', 'dwg', 'fbx', 'f3d', 'f3z', 'gcode', 'igs', 'lys', 'obj', 'ply', 'step', 'svg', 'voxl', 'x3d'];
     try {
       const scanTypesRaw = await window.electron.getSetting('scanAdditionalFileTypes');
       const scanTypes = (scanTypesRaw && typeof scanTypesRaw === 'string') ? JSON.parse(scanTypesRaw) : [];
@@ -8498,7 +8596,7 @@ async function extractEmbeddedPreviewImages(filePath, fileExtension, options) {
   if (ext === 'voxl' && typeof window.electron.getVoxlImages === 'function') {
     return window.electron.getVoxlImages(filePath, options);
   }
-  if (ext === '3mf' && typeof window.electron.get3MFImages === 'function') {
+  if ((ext === '3mf' || ext === 'lyl') && typeof window.electron.get3MFImages === 'function') {
     return window.electron.get3MFImages(filePath, options);
   }
   return null;
@@ -8506,7 +8604,7 @@ async function extractEmbeddedPreviewImages(filePath, fileExtension, options) {
 
 function isEmbeddedImagePreviewExt(extension) {
   const ext = (extension || '').toLowerCase().replace(/^\./, '');
-  return ext === '3mf' || ext === 'lys' || ext === 'f3d' || ext === 'chitubox' || ext === 'voxl';
+  return ext === '3mf' || ext === 'lys' || ext === 'f3d' || ext === 'chitubox' || ext === 'voxl' || ext === 'lyl';
 }
 
 function isImageOnlyPreviewExt(extension) {
@@ -8785,18 +8883,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   const newDesignerDialog = document.getElementById('new-designer-dialog');
   const welcomeDialog = document.getElementById('welcome-message');
 
-  // Initialize license filter
-  if (licenseSelect) {
-    licenseSelect.addEventListener('change', async () => {
-      const license = licenseSelect.value;
-      const models = await window.electron.getAllModels();
-      
-      if (license) {
-        const filteredModels = models.filter(model => model.license === license);
-      } else {
-      }
-    });
-  }
 
   // Initialize tag filter
   const tagFilterSelect = document.getElementById('tag-filter-select');
@@ -9552,72 +9638,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 
 
-  // Remove the nested DOMContentLoaded listener and keep only one at the root level
-  document.addEventListener('DOMContentLoaded', async () => {
-    const tosAccepted = await checkTermsOfService();
-    if (!tosAccepted) return;
-
-    // Initialize filters (without search)
-    // Note: sort-select is handled by search.js via initializeCombinedSearch()
-    const filterElements = [
-      'designer-select',
-      'license-select',
-      'parent-select',
-      'printed-select',
-      'new-select',
-      'tag-filter',
-      'filament-filter',
-      'filetype-select'  // Add this line
-    ];
-
-    filterElements.forEach(elementId => {
-      const element = document.getElementById(elementId);
-      if (element) {
-        element.addEventListener('change', handleFilterChange);
-      }
-    });
-
-    // Rest of initialization...
-    await initializeTags();
-    await populateTagFilter();
-    initializeListButtons();
-  });
 
   // Remove the other DOMContentLoaded listener that's adding filter change handlers
 
   await initializeTags();
   initializeListButtons();
-
-  // Update the tag filter event listener
-  document.getElementById('tag-filter').addEventListener('change', async (event) => {
-    const selectedTag = event.target.value;
-    debugLog('Tag filter selected:', selectedTag);
-    
-    if (!selectedTag) {
-      // If no tag selected, show all models
-      const models = await window.electron.getAllModels();
-      return;
-    }
-
-    try {
-      // Get all models first
-      const allModels = await window.electron.getAllModels();
-      debugLog('Total models before filtering:', allModels.length);
-
-      // Filter models that have the selected tag
-      const filteredModels = [];
-      for (const model of allModels) {
-        const modelTags = await window.electron.getModelTags(model.id);
-        if (modelTags && modelTags.some(tag => tag.name === selectedTag)) {
-          filteredModels.push(model);
-        }
-      }
-
-      debugLog('Filtered models by tag:', filteredModels.length);
-    } catch (error) {
-      console.error('Error filtering by tag:', error);
-    }
-  });
 
   await populateTagFilter();
 
@@ -10189,37 +10214,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     await window.electron.openExternal('https://printventory.com');
   });
 
-  // Initialize new designer dialog handlers
+  // The new-designer submit handler is at top level (near populateModelDesignerDropdown).
   if (newDesignerDialog) {
-    newDesignerDialog.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const newDesignerName = document.getElementById('new-designer-name').value.trim();
-      const sourceDropdownId = newDesignerDialog.dataset.sourceDropdown || 'model-designer';
-      
-      if (newDesignerName) {
-        const designerSelect = document.getElementById(sourceDropdownId);
-        if (designerSelect) {
-          const option = document.createElement('option');
-          option.value = newDesignerName;
-          option.textContent = newDesignerName;
-          designerSelect.appendChild(option);
-          designerSelect.value = newDesignerName;
-          
-          // Trigger auto-save
-          if (sourceDropdownId === 'multi-designer') {
-            await autoSaveMultipleModels('designer', newDesignerName);
-          } else {
-            const filePath = getCurrentModelFilePath();
-            await autoSaveModel('designer', newDesignerName, filePath);
-          }
-        }
-        
-        // Clear the input and close the dialog immediately
-        document.getElementById('new-designer-name').value = '';
-        document.getElementById('new-designer-dialog').close();
-      }
-    });
-
     document.getElementById('cancel-designer-button')?.addEventListener('click', () => {
       document.getElementById('new-designer-name').value = '';
       newDesignerDialog.close();
@@ -10565,8 +10561,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const json = await readFileAsText(file);
         const importResult = await window.electron.importLibrary({ json });
         if (importResult && importResult.success) {
-          const message = `Library imported successfully. ${importResult.imported} new models added, ${importResult.updated} models updated.`;
-          await window.electron.showMessage('Success', message);
+          await window.electron.showMessage('Success', libraryImportSuccessMessage(importResult));
           if (typeof refreshModelDisplay === 'function') await refreshModelDisplay();
         } else {
           await window.electron.showMessage('Error', importResult?.message || 'Failed to import library');
@@ -10575,8 +10570,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       const importResult = await window.electron.importLibrary();
       if (importResult && importResult.success) {
-        const message = `Library imported successfully. ${importResult.imported} new models added, ${importResult.updated} models updated.`;
-        await window.electron.showMessage('Success', message);
+        await window.electron.showMessage('Success', libraryImportSuccessMessage(importResult));
         if (typeof refreshModelDisplay === 'function') await refreshModelDisplay();
       }
     } catch (error) {
@@ -10584,6 +10578,21 @@ document.addEventListener('DOMContentLoaded', async () => {
       await window.electron.showMessage('Error', 'Failed to import library: ' + (error.message || 'Unknown error'));
     }
   };
+
+  // Model counts, then any printers / parts / slicers / print history the import added.
+  function libraryImportSuccessMessage(importResult) {
+    let message = `Library imported successfully. ${importResult.imported} new models added, ${importResult.updated} models updated.`;
+    const extras = [
+      [importResult.printers, 'printer(s)'],
+      [importResult.maintenanceLogs, 'maintenance log(s)'],
+      [importResult.maintenanceReminders, 'maintenance reminder(s)'],
+      [importResult.parts, 'part(s)'],
+      [importResult.slicers, 'slicer(s)'],
+      [importResult.printEvents, 'print log(s)']
+    ].filter(([count]) => Number(count) > 0).map(([count, label]) => `${count} ${label}`);
+    if (extras.length) message += ` Also added: ${extras.join(', ')}.`;
+    return message;
+  }
 
   document.getElementById('backup-button')?.addEventListener('click', () => window.createBackupFromDialog());
   document.getElementById('restore-button')?.addEventListener('click', () => window.restoreBackupFromDialog());
@@ -11040,7 +11049,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     };
     
-    metadataDialog.removeEventListener('close', closeHandler);
+    // closeHandler is a new closure on every open, so removing it removed nothing and N opens left N
+    // handlers (N full-grid refreshes on close). Keep the current one on the dialog and swap it.
+    if (metadataDialog._metadataCloseHandler) {
+      metadataDialog.removeEventListener('close', metadataDialog._metadataCloseHandler);
+    }
+    metadataDialog._metadataCloseHandler = closeHandler;
     metadataDialog.addEventListener('close', closeHandler);
   };
   if (window._electronPendingEvents['open-metadata-editor']) {
@@ -11071,10 +11085,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Initialize tabs on DOMContentLoaded as well
-  document.addEventListener('DOMContentLoaded', () => {
-    initializeMetadataTabs();
-  });
 
   function updateMetadataTabs() {
     document.querySelectorAll('.metadata-tab').forEach(tab => {
@@ -11322,10 +11332,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Initialize search on DOMContentLoaded
-  document.addEventListener('DOMContentLoaded', () => {
-    initializeMetadataSearch();
-  });
 
   window._electronRealEventHandlers['clear-new-flags'] = async function() {
     if (isClearingNewFlags) return;
@@ -11949,12 +11955,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Add this in your DOMContentLoaded event listener
-  document.addEventListener('DOMContentLoaded', async () => {
-    // ... existing code ...
-
-    // ... rest of your existing code ...
-  });
 
   // Add this near your other event listeners
   document.querySelectorAll('.refresh-tags-button').forEach(button => {
@@ -12085,19 +12085,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Add performance settings event listeners (handler registered at top with _openPerformanceSettingsDialog)
-  document.addEventListener('DOMContentLoaded', async () => {
-    await initializeSettings();
-
-    if (window._electronPendingEvents['open-performance-settings']) {
-      window._electronPendingEvents['open-performance-settings'].forEach((args) => {
-        window._electronRealEventHandlers['open-performance-settings'].apply(null, args);
-      });
-      delete window._electronPendingEvents['open-performance-settings'];
-    }
-
-    // Save/cancel use onclick in index.html + savePerformanceSettingsFromDialog (avoid duplicate handlers)
-  });
 
   // Add performance settings dialog handler
   document.getElementById('performance-settings-dialog').addEventListener('submit', async (event) => {
@@ -12173,11 +12160,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Call initializeSettings when the app starts
-  document.addEventListener('DOMContentLoaded', async () => {
-    await initializeSettings();
-    // Rest of your initialization code...
-  });
 
   // ... rest of the existing code ...
 
@@ -12413,16 +12395,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // NOTE: renderFile is defined at top level (line ~5046) - duplicate removed
 
-  // Add this function to filter by directory
-  async function filterByDirectory(directoryPath) {
-    try {
-        const models = await window.electron.getModelsByDirectory(directoryPath);
-        await displayModels(models);
-    } catch (error) {
-        console.error('Error filtering by directory:', error);
-    }
-  }
-
   // Add these constants at the top with other constants
   const ROULETTE_SPINS = 10; // Number of models to highlight before stopping
   const ROULETTE_INITIAL_DELAY = 100; // Initial delay between highlights in ms
@@ -12584,50 +12556,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Remove any nested DOMContentLoaded listeners and consolidate into one
-  document.addEventListener('DOMContentLoaded', async () => {
-    try {
-      bindAboutCloseButton();
-      // Scan STL Home: ensure delegated handler is attached (fallback if main block ran before body existed)
-      if (typeof window.attachScanStlHomeHandler === 'function') window.attachScanStlHomeHandler();
-      // If user clicked "Scan STL Home" before runScanSTLHome was ready, run the queued scan now
-      if (window._pendingScanStlHome && typeof window.runScanSTLHome === 'function') {
-        window._pendingScanStlHome = false;
-        console.log('[Scan STL Home] running queued scan (DOMContentLoaded)');
-        window.runScanSTLHome();
-      }
-      // Initialize all settings first
-      await initializeSettings();
-      
-      // Initialize dialog handlers
-      initializeDialogHandlers();
-      
-      // Initialize performance settings handlers
-      initializePerformanceSettings();
-      
-      // About dialog: handled by early listener (electron.on('open-about')) which calls
-      // _electronRealEventHandlers['open-about'] set in initializeDialogHandlers() above.
-      // Register onOpenAbout so preload has a listener; callback is a no-op here to avoid
-      // double-open (early handler already opens the dialog).
-      window.electron.onOpenAbout(() => {});
-
-      // Add server mode info dialog handler
-      window.electron.onOpenServerModeInfo(async () => {
-        const dialog = document.getElementById('server-mode-info-dialog');
-        if (dialog) {
-          dialog.showModal();
-        }
-      });
-
-      // Defer silent check so settings/dialogs can paint first (IPC + network; main also checks)
-      setTimeout(() => {
-        checkForUpdates(true).catch((err) => console.error('Silent update check:', err));
-      }, 2000);
-      
-    } catch (error) {
-      console.error('Error during initialization:', error);
-    }
-  });
 
 
   // NOTE: initializeGrid is defined at top level (line ~6635) - duplicate removed
@@ -12715,13 +12643,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     // In server mode: no scan on page load; first check after interval, then on interval
     const runScan = async () => {
-      const currentStlHomes = await getStlHomeDirectories();
-      if (currentStlHomes.length) {
-        await performSTLHomeScan(currentStlHomes);
-      } else {
-        stopPeriodicSTLHomeScan();
+      try {
+        const currentStlHomes = await getStlHomeDirectories();
+        if (currentStlHomes.length) {
+          await performSTLHomeScan(currentStlHomes);
+        } else {
+          stopPeriodicSTLHomeScan();
+        }
+      } catch (err) {
+        console.error('Periodic STL Home scan failed:', err);
       }
     };
+    // Overlapping calls (startup + Save) both passed the stop above during the awaits; clear again
+    // so only one interval survives instead of leaking one that scans on every period forever.
+    stopPeriodicSTLHomeScan();
     stlHomeScanInterval = setInterval(runScan, frequencyMs);
   }
 
@@ -12973,16 +12908,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Assuming this is where the menu item is defined
-  document.addEventListener('DOMContentLoaded', function() {
-    // Remove any old guide references
-    // const guideDialog = document.getElementById('guide-dialog'); // Remove this line if it exists
-
-    // Assuming this is where the menu item is defined
-    document.getElementById("guide-button")?.addEventListener("click", function() {
-      window.electron.send('open-guide');
-    });
-  });
 
   // Add this listener at the top of the file or within the DOMContentLoaded event
   window._electronRealEventHandlers['open-guide'] = function() {
@@ -13212,7 +13137,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         { value: 'stl', label: 'STL' },
         { value: '3mf', label: '3MF' }
       ];
-      if (enableZipArchives === '1') options.push({ value: 'zip', label: 'Zip' });
+      // value stays 'zip' (saved searches); it matches entries of every archive type (ZIP, RAR, 7Z)
+      if (enableZipArchives === '1') options.push({ value: 'zip', label: 'Archives' });
       catalog.forEach(entry => {
         if (entry.id && enabledIds.has(entry.id)) options.push({ value: entry.id, label: entry.label || entry.id });
       });
@@ -14186,7 +14112,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         // For 3MF files, try to get primary thumbnail from database if not found in model.thumbnail
         // Load asynchronously to avoid blocking — never getAllThumbnails for a single display slot
         (async () => {
-          if (!thumbnailSrc && model.filePath && /\.(3mf|lys|f3d|chitubox|voxl)$/i.test(model.filePath)) {
+          if (!thumbnailSrc && model.filePath && /\.(3mf|lys|lyl|f3d|chitubox|voxl)$/i.test(model.filePath)) {
             try {
               const primary = await fetchPrimaryThumbnailForGrid(model.filePath);
               if (primary) {
@@ -14227,8 +14153,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         modelInfo.style.flex = '1';
         modelInfo.style.minWidth = '0';
         modelInfo.innerHTML = `
-          <div style="color: #4a9eff; font-weight: 600; font-size: 15px; margin-bottom: 4px;">${fileName}</div>
-          <div style="color: #999; font-size: 12px; word-break: break-all;">${filePath}</div>
+          <div style="color: #4a9eff; font-weight: 600; font-size: 15px; margin-bottom: 4px;">${escapeHtml(fileName)}</div>
+          <div style="color: #999; font-size: 12px; word-break: break-all;">${escapeHtml(filePath)}</div>
         `;
         
         modelHeader.appendChild(thumbnailContainer);
@@ -15337,21 +15263,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Add near the top of your DOMContentLoaded event listener
-  document.addEventListener('DOMContentLoaded', async () => {
-    // ... existing code ...
-
-    // Add visibility change handler
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        // Force a refresh of the UI
-        requestAnimationFrame(() => {
-          // Refresh any dynamic content that might be stale
-          refreshUIContent();
-        });
-      }
-    });
-  });
 
   // Add this new function
   function refreshUIContent() {
@@ -15411,27 +15322,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     progressText.textContent = `${generatedThumbnailsCount}/${totalThumbnailsToGenerate} (${progress}%)`;
   }
 
-  // Add this to your existing DOMContentLoaded event listener
-  document.addEventListener('DOMContentLoaded', async () => {
-    // ... existing code ...
-
-    // Initialize analytics checkbox
-    const collectUsageCheckbox = document.getElementById('collect-usage');
-    if (collectUsageCheckbox) {
-      // Get initial value
-      const collectUsage = await window.electron.getSetting('CollectUsage');
-      console.log('Initial CollectUsage value:', collectUsage);
-      
-      // Set checkbox state based on the actual value
-      collectUsageCheckbox.checked = collectUsage === '1';
-      
-      // Handle changes using the same handler as in the about dialog
-      collectUsageCheckbox.addEventListener('change', collectUsageChangeHandler);
-
-      // Initialize analytics state with current setting
-      toggleAnalytics(collectUsage === '1');
-    }
-  });
 
   // GoatCounter usage reporting — only loads when CollectUsage is enabled
   const GOATCOUNTER_ENDPOINT = 'https://printventory.goatcounter.com/count';
@@ -15687,13 +15577,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
           }
 
-          // 0d. LYS: pull embedded preview.png; otherwise render the mesh
-          if (fileExt === 'lys') {
+          // 0d. LYS / LYL: pull the embedded image; otherwise render the mesh (LYL: its STL sources)
+          if (fileExt === 'lys' || fileExt === 'lyl') {
             console.log(
               `[DEBUG] generateThumbnailsForModels: Attempting to extract embedded thumbnail for ${model.filePath}`
             );
             try {
-              const embeddedImages = await extractLYSThumbnail(model.filePath);
+              const embeddedImages = fileExt === 'lyl'
+                ? await extractEmbeddedPreviewImages(model.filePath, fileExt, { quiet: true })
+                : await extractLYSThumbnail(model.filePath);
               if (embeddedImages && embeddedImages.length > 0) {
                 const validImages = embeddedImages.filter(
                   (im) => typeof im === 'string' && im.startsWith('data:image')
@@ -15720,7 +15612,7 @@ document.addEventListener('DOMContentLoaded', async () => {
               }
             } catch (embeddedError) {
               console.error(
-                `[DEBUG] generateThumbnailsForModels: Error extracting embedded image from LYS: ${model.filePath}`,
+                `[DEBUG] generateThumbnailsForModels: Error extracting embedded image from ${fileExt.toUpperCase()}: ${model.filePath}`,
                 embeddedError
               );
             }
@@ -16040,309 +15932,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     return;
   }
 
-  // Add these constants at the top of the file (if not already present)
-  const PAGE_SIZE = 100; // Number of models to keep in memory
-  let allFilteredModels = []; // Store all filtered models (references only)
-  let visibleModels = []; // Store currently visible models (full data)
-  let currentPage = 0;
-  let isVirtualScrolling = false;
-
-  // New function to initialize virtual scrolling
-  async function initializeVirtualScrolling(modelRefs) {
-    try {
-      // First, clear any existing content
-      const grid = document.getElementById('file-grid');
-      clearFileItemPathIndex();
-      grid.innerHTML = '';
-      
-      // Show loading
-      document.getElementById('spinner').classList.remove('hidden');
-      
-      // Calculate total number of models
-      const totalCount = modelRefs.length;
-      console.log(`Setting up virtual grid with ${totalCount} models`);
-      
-      // Update the model count display
-      updateModelCounts(totalCount);
-      
-      // Create placeholder items for all models
-      let fragment = document.createDocumentFragment();
-      
-      // Use the same file-item creation and styling as the regular view
-      modelRefs.forEach(model => {
-        const fileElement = document.createElement('div');
-        fileElement.className = 'file-item';
-        fileElement.setAttribute('data-filepath', model.filePath);
-        registerFileItemElement(fileElement, model.filePath);
-        
-        const thumbnailContainer = document.createElement('div');
-        thumbnailContainer.className = 'thumbnail-container';
-        thumbnailContainer.style.background = getComputedStyle(document.documentElement).getPropertyValue('--model-background-color');
-        addThumbnailMenuButton(thumbnailContainer, model.filePath);
-        
-        // Create print status indicator
-        const printStatus = document.createElement('div');
-        if (window.PrintHistory) {
-          window.PrintHistory.applyBadge(printStatus, model);
-          window.PrintHistory.bindBadge(printStatus, model.filePath);
-        } else {
-          printStatus.className = 'print-status';
-          printStatus.textContent = 'Not Printed';
-        }
-        
-        thumbnailContainer.appendChild(printStatus);
-        
-        fileElement.appendChild(thumbnailContainer);
-        
-        // Create file info container
-        const fileInfo = document.createElement('div');
-        fileInfo.className = 'file-info';
-        
-        // Add file name element
-        const fileName = document.createElement('div');
-        fileName.className = 'file-name';
-        fileName.textContent = path.basename(model.filePath);
-        fileInfo.appendChild(fileName);
-        
-        // Add file details
-        const fileDetails = document.createElement('div');
-        fileDetails.className = 'file-details';
-        fileDetails.textContent = 'Loading...';
-        fileInfo.appendChild(fileDetails);
-        
-        fileElement.appendChild(fileInfo);
-        
-        // Add click handler
-        fileElement.addEventListener('click', (e) => handleFileClick(e, model.filePath));
-        
-        // Add context menu handler
-        addContextMenuHandler(fileElement, model.filePath);
-        
-        fragment.appendChild(fileElement);
-      });
-      
-      grid.appendChild(fragment);
-      
-      // Start loading models and rendering thumbnails
-      loadAndRenderModels(modelRefs);
-      
-      // Hide spinner when initial rendering is done
-      document.getElementById('spinner').classList.add('hidden');
-      
-    } catch (error) {
-      console.error('Error initializing virtual scrolling:', error);
-      document.getElementById('spinner').classList.add('hidden');
-    }
-  }
-
-  // Add this helper function to load and render models
-  async function loadAndRenderModels(modelRefs, batchSize = 20) {
-    if (!modelRefs || !Array.isArray(modelRefs)) {
-      console.warn('Invalid model references provided to loadAndRenderModels');
-      return;
-    }
-    
-    try {
-      // Process in batches for better performance
-      for (let i = 0; i < modelRefs.length; i += batchSize) {
-        const batch = modelRefs.slice(i, i + batchSize);
-        
-        // Load detailed model data for each model in the batch
-        for (const modelRef of batch) {
-          if (!modelRef || !modelRef.filePath) {
-            console.warn('Invalid model reference:', modelRef);
-            continue; // Skip this iteration
-          }
-          
-          try {
-            // Get model data from electron
-            const model = await window.electron.getModel(modelRef.filePath);
-            if (!model) {
-              console.warn(`No model data returned for ${modelRef.filePath}`);
-              continue; // Skip if no model data
-            }
-            
-            // Find the element for this model by iterating through all file items
-            // This avoids CSS escaping issues with special characters in file paths
-            const allFileItems = document.querySelectorAll('.file-item');
-            let fileElement = null;
-            const normalizedModelRefPath = normalizePathForComparison(modelRef.filePath);
-            for (const item of allFileItems) {
-              const itemPath = item.getAttribute('data-filepath') || item.dataset.filepath;
-              const normalizedItemPath = normalizePathForComparison(itemPath);
-              if (normalizedItemPath === normalizedModelRefPath) {
-                fileElement = item;
-                break;
-              }
-            }
-            if (!fileElement) {
-              console.warn(`Element for model ${modelRef.filePath} not found in DOM`);
-              continue; // Skip if element not found
-            }
-            
-            // Update print status
-            const printStatus = fileElement.querySelector('.print-status');
-            if (printStatus && window.PrintHistory) {
-              window.PrintHistory.applyBadge(printStatus, model);
-              window.PrintHistory.bindBadge(printStatus, model.filePath);
-            } else if (printStatus) {
-              printStatus.textContent = model.printed ? 'Printed' : 'Not Printed';
-              printStatus.classList.toggle('printed', !!model.printed);
-            }
-            
-            // Update file details
-            const fileDetails = fileElement.querySelector('.file-details');
-            if (fileDetails) {
-              // Use formatFileSize function if it exists
-              const sizeText = model.size ? 
-                (typeof formatFileSize === 'function' ? formatFileSize(model.size) : `${Math.round(model.size / 1024)} KB`) : 
-                '';
-              
-              const designerText = model.designer ? `Designer: ${model.designer}` : '';
-              fileDetails.textContent = [sizeText, designerText].filter(Boolean).join(' • ');
-            }
-            
-            // Load thumbnail
-            const thumbnailContainer = fileElement.querySelector('.thumbnail-container');
-            if (thumbnailContainer) {
-              // Check if an image already exists
-              if (!thumbnailContainer.querySelector('img')) {
-                if (model.thumbnail) {
-                  const img = document.createElement('img');
-                  img.src = model.thumbnail;
-                  thumbnailContainer.appendChild(img);
-                } else {
-                  // Queue for thumbnail generation if the function exists
-                  if (typeof renderModelToPNG === 'function') {
-                    renderModelToPNG(modelRef.filePath, thumbnailContainer);
-                  }
-                }
-              }
-            }
-          } catch (e) {
-            console.error(`Error loading model ${modelRef.filePath}:`, e);
-            // Continue with next model even if one fails
-          }
-        }
-        
-        // Allow UI to update between batches
-        await new Promise(resolve => setTimeout(resolve, 0));
-      }
-    } catch (error) {
-      console.error('Error in loadAndRenderModels:', error);
-    }
-  }
-
-
-  // Add this function to check if a model should be visible based on current filters
-  async function isModelVisible(model) {
-    const designer = document.getElementById('designer-select').value;
-    const license = document.getElementById('license-select').value;
-    const parentModel = document.getElementById('parent-select').value;
-    const printStatus = document.getElementById('printed-select').value;
-    const favoriteStatus = document.getElementById('favorite-select')?.value || 'all';
-    const ratingStatus = document.getElementById('rating-select')?.value || 'all';
-    const ratingMinStatus = document.getElementById('rating-min-select')?.value || 'all';
-    const tagFilter = document.getElementById('tag-filter').value;
-    const fileType = document.getElementById('filetype-select').value;
-    const searchTerm = document.getElementById('search-filter-input')?.value.trim() || '';
-
-    // Apply each filter
-    if (designer && designer !== '__none__' && model.designer !== designer) return false;
-    if (designer === '__none__' && model.designer) return false;
-    if (license && model.license !== license) return false;
-    if (parentModel && model.parentModel !== parentModel) return false;
-    if (printStatus === 'printed' && !(window.PrintHistory ? window.PrintHistory.modelMatchesPrintFilter(model, printStatus) : model.printed)) return false;
-    if (printStatus === 'not-printed' && (window.PrintHistory ? !window.PrintHistory.modelMatchesPrintFilter(model, printStatus) : model.printed)) return false;
-    if (printStatus !== 'all' && printStatus !== 'printed' && printStatus !== 'not-printed' && window.PrintHistory && !window.PrintHistory.modelMatchesPrintFilter(model, printStatus)) return false;
-    if (favoriteStatus === 'favorited' && !model.favorite) return false;
-    if (favoriteStatus === 'not-favorited' && model.favorite) return false;
-    const modelRating = normalizeModelRatingValue(model.rating);
-    if (ratingStatus === 'unrated' && modelRating !== 0) return false;
-    if (ratingStatus !== 'all' && /^[1-5]$/.test(ratingStatus) && modelRating !== parseInt(ratingStatus, 10)) return false;
-    if (ratingMinStatus !== 'all' && /^[1-5]$/.test(ratingMinStatus) && modelRating < parseInt(ratingMinStatus, 10)) return false;
-    if (fileType) {
-      if (fileType.toLowerCase() === 'zip') {
-        // For zip filter, show all models inside ZIP archives (entries with :: separator)
-        if (!model.filePath || !model.filePath.includes('::')) return false;
-      } else {
-        if (!model.fileName.toLowerCase().endsWith(`.${fileType.toLowerCase()}`)) return false;
-      }
-    }
-    
-    // Handle tag filter
-    if (tagFilter) {
-      const modelTags = await window.electron.getModelTags(model.id);
-      if (!modelTags || !modelTags.some(tag => tag.name === tagFilter)) return false;
-    }
-
-    // Handle search term (name, directory, metadata, tags, and notes unless the Notes checkbox is off)
-    if (searchTerm) {
-      const searchLower = searchTerm.toLowerCase();
-      const searchFields = [model.fileName, model.designer, model.parentModel, librarySearchIncludesNotes() ? model.notes : '', model.filePath, model.source, model.license]
-        .filter(Boolean)
-        .map(field => String(field).toLowerCase());
-      if (searchFields.some(field => field.includes(searchLower))) return true;
-      const modelTags = await window.electron.getModelTags(model.id);
-      const tagMatch = modelTags && modelTags.some(tag => tag.name && tag.name.toLowerCase().includes(searchLower));
-      if (tagMatch) return true;
-      return false;
-    }
-
-    return true;
-  }
-
- 
-
-  // Fix the renderVisibleItems function to maintain selection state
-  function renderVisibleItems(startIndex) {
-    const container = document.getElementById('visible-items-container');
-    if (!container) return;
-
-    // Snapshot selection before the DOM wipe. Tiles can be selected in the
-    // DOM without a matching selectedModels entry, and the reverse is also true.
-    const preservedSelection = new Set();
-    container.querySelectorAll('.file-item.selected').forEach((item) => {
-      const filePath = item.getAttribute('data-filepath') || item.dataset.filepath;
-      if (filePath) preservedSelection.add(normalizePathForComparison(filePath));
-    });
-    if (typeof selectedModels !== 'undefined' && selectedModels) {
-      selectedModels.forEach((filePath) => {
-        if (filePath) preservedSelection.add(normalizePathForComparison(filePath));
-      });
-    }
-
-    container.innerHTML = '';
-    
-    // Calculate grid layout
-    const containerWidth = container.parentElement.clientWidth;
-    const itemWidth = 250; // Approximate width of each item
-    const columns = Math.max(Math.floor(containerWidth / itemWidth), 1);
-    
-    visibleModels.forEach((model, index) => {
-      if (!model || !model.filePath) return; // Skip invalid models
-      
-      const absoluteIndex = startIndex + index;
-      const row = Math.floor(absoluteIndex / columns);
-      const col = absoluteIndex % columns;
-      
-      const item = createModelItem(model, currentGridView);
-      item.style.position = 'absolute';
-      item.style.top = `${row * 300}px`; // 300px height per item
-      item.style.left = `${col * (containerWidth / columns)}px`;
-      item.style.width = `${containerWidth / columns - 20}px`; // 20px for margins
-      
-      const normalizedPath = normalizePathForComparison(model.filePath);
-      if (preservedSelection.has(normalizedPath)) {
-        item.classList.add('selected');
-        addToSelectedModels(model.filePath);
-      } else {
-        item.classList.remove('selected');
-      }
-      
-      container.appendChild(item);
-    });
-  }
 
 
   document.getElementById('select-all-button')?.addEventListener('click', async () => {
@@ -16405,46 +15994,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Add this IPC handler to preload.js
   // getAllModelReferences: () => ipcRenderer.invoke('get-all-model-references'),
 
-  document.addEventListener('DOMContentLoaded', async () => {
-    try {
-      // Initialize the application
-      await initializeApp();
-      
-      // Set up multi-edit button handler
-      const multiEditBtn = document.getElementById('multi-edit-btn');
-      if (multiEditBtn) {
-        multiEditBtn.addEventListener('click', async () => {
-          await showMultiEditPanel();
-        });
-      }
-      
-      // Set up multi-edit close button
-      const closeMultiEditBtn = document.getElementById('close-multi-edit');
-      if (closeMultiEditBtn) {
-        closeMultiEditBtn.addEventListener('click', () => {
-          exitMultiEditMode();
-        });
-      }
-      
-      // Initialize multi-edit tag handling
-      const addMultiEditTagBtn = document.getElementById('add-multi-edit-tag');
-      if (addMultiEditTagBtn) {
-        addMultiEditTagBtn.addEventListener('click', async () => {
-          const tagSelect = document.getElementById('multi-edit-tag-select');
-          if (tagSelect && tagSelect.value) {
-            await autoSaveMultipleModels('tags', tagSelect.value);
-            tagSelect.value = ''; // Reset selection
-          }
-        });
-      }
-      
-      // Debug log for initialization
-      debugLog('Multi-edit panel initialization complete');
-      
-    } catch (error) {
-      console.error('Error during application initialization:', error);
-    }
-  });
 
   // ... existing code ...
 });
@@ -16965,7 +16514,13 @@ async function scanAndRenderDirectory(directoryPath, background = false, isStlHo
 
     const allModels = await window.electron.getAllModels();
     const existingFiles = new Set(allModels.map(model => model.filePath));
-    const existingThumbnails = new Map(allModels.map(model => [model.filePath, model.thumbnail]));
+    // getAllModels omits the thumbnail blob and returns a hasThumbnail flag. Reading model.thumbnail
+    // made every scanned file look thumbnail-less, so each rescan re-rendered and re-saved every
+    // thumbnail (replacing ones the user picked). A truthy marker stands in for an existing thumbnail.
+    const existingThumbnails = new Map(allModels.map(model => [
+      model.filePath,
+      model.thumbnail || (model.hasThumbnail ? '__has_thumbnail__' : null)
+    ]));
 
     if (!background) {
       progressBar.style.width = '0%';
@@ -17568,8 +17123,8 @@ async function renderFile(file, container, skipThumbnail = false) {
   if (isZipEntry) {
     const zipBadge = document.createElement('span');
     zipBadge.className = 'zip-badge';
-    zipBadge.textContent = 'ZIP';
-    zipBadge.title = 'This model is inside a ZIP archive';
+    zipBadge.textContent = archiveTypeLabel(file.filePath);
+    zipBadge.title = `This model is inside a ${archiveTypeLabel(file.filePath)} archive`;
     zipBadge.style.cssText = 'background: #4a90e2; color: white; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; margin-right: 6px;';
     fileName.appendChild(zipBadge);
   }
@@ -17637,7 +17192,7 @@ async function renderFile(file, container, skipThumbnail = false) {
       if (lastSlash > 0) {
         directoryFilterPath = file.filePath.substring(0, lastSlash);
         // Ensure we have a valid directory path (not a file path)
-        if (!directoryFilterPath || directoryFilterPath.endsWith('.zip') || directoryFilterPath.endsWith('.stl') || directoryFilterPath.endsWith('.3mf')) {
+        if (!directoryFilterPath || isArchiveFileName(directoryFilterPath) || directoryFilterPath.endsWith('.stl') || directoryFilterPath.endsWith('.3mf')) {
           // If somehow we got a file path, extract the parent directory again
           const parentSlash = Math.max(directoryFilterPath.lastIndexOf('\\'), directoryFilterPath.lastIndexOf('/'));
           directoryFilterPath = parentSlash > 0 ? directoryFilterPath.substring(0, parentSlash) : '';
@@ -17649,7 +17204,7 @@ async function renderFile(file, container, skipThumbnail = false) {
       // Validate that we have a directory path, not a file path
       // Check for common file extensions (case-insensitive)
       const lowerPath = directoryFilterPath.toLowerCase();
-      if (directoryFilterPath && (lowerPath.endsWith('.zip') || lowerPath.endsWith('.stl') || lowerPath.endsWith('.3mf') || lowerPath.endsWith('.obj') || lowerPath.endsWith('.ply'))) {
+      if (directoryFilterPath && (isArchiveFileName(lowerPath) || lowerPath.endsWith('.stl') || lowerPath.endsWith('.3mf') || lowerPath.endsWith('.obj') || lowerPath.endsWith('.ply'))) {
         console.warn('Directory filter appears to be a file path, extracting parent directory:', directoryFilterPath);
         const lastSlash = Math.max(directoryFilterPath.lastIndexOf('\\'), directoryFilterPath.lastIndexOf('/'));
         directoryFilterPath = lastSlash > 0 ? directoryFilterPath.substring(0, lastSlash) : '';
@@ -19021,19 +18576,6 @@ async function populateModelDesignerDropdown(selectedDesigner, elementId = 'mode
   }
 }
 
-// Update the change event listener
-document.getElementById('model-designer').addEventListener('change', async (event) => {
-  const designerSelect = event.target;
-  const newDesigner = designerSelect.value;
-  
-  if (newDesigner && newDesigner !== 'Unknown') {
-    const designers = await window.electron.getDesigners();
-    if (!designers.includes(newDesigner)) {
-      console.log('New designer will be added:', newDesigner);
-    }
-  }
-});
-
 async function populateDesignerDropdown() {
   const designerSelect = document.getElementById('designer-select');
   designerSelect.innerHTML = '<option value="">All Designers</option>';
@@ -19744,16 +19286,6 @@ document.getElementById('cancel-parent-button')?.addEventListener('click', () =>
 });
 
 
-
-// Add change event listeners for auto-save
-document.getElementById('model-parent').addEventListener('change', async (e) => {
-  const filePath = getCurrentModelFilePath();
-  await autoSaveModel('parentModel', e.target.value, filePath);
-});
-
-document.getElementById('multi-parent').addEventListener('change', async (e) => {
-  await autoSaveMultipleModels('parentModel', e.target.value);
-});
 
 // Update tag handling for multi-edit panel
 document.getElementById('multi-tag-select').addEventListener('change', async () => {
@@ -21166,10 +20698,12 @@ async function generateThumbnail(file, options = {}) {
         await window.electron.saveThumbnail(filePath, '3d.png');
         return '3d.png';
     }
-    if (thumbExt === 'lys') {
+    if (thumbExt === 'lys' || thumbExt === 'lyl') {
         console.log(`[DEBUG] generateThumbnail: Attempting to extract embedded preview for ${filePath}`);
         try {
-            const images = await extractLYSThumbnail(filePath);
+            const images = thumbExt === 'lyl'
+              ? await extractEmbeddedPreviewImages(filePath, thumbExt, { quiet: true })
+              : await extractLYSThumbnail(filePath);
             if (images && images.length > 0) {
                 const validImages = images.filter(
                   (im) => typeof im === 'string' && im.startsWith('data:image')
@@ -21181,7 +20715,7 @@ async function generateThumbnail(file, options = {}) {
                 }
             }
         } catch (e) {
-            console.error('Error extracting LYS thumbnail:', e);
+            console.error(`Error extracting ${thumbExt.toUpperCase()} thumbnail:`, e);
         }
     }
 
@@ -22241,15 +21775,17 @@ async function showSearchableListDialog(fieldType, targetSelectId, mode = 'filte
           license: 'license'
         };
       
-        if (fieldMap[fieldType]) {
-          const filePath = mode === 'edit' ? getCurrentModelFilePath() : null;
-          if (mode === 'multi') {
-            autoSaveMultipleModels(fieldMap[fieldType], itemValue);
-          } else if (filePath) {
-            autoSaveModel(fieldMap[fieldType], itemValue, filePath);
-          }
+        // The model-* / multi-* selects auto-save from their own change listeners, so dispatching change
+        // is the save. Calling autoSave here as well ran two (multi: up to three) overlapping saves.
+        // Make sure the option exists, or the select would fall back to '' and save an empty value.
+        if (fieldMap[fieldType] && itemValue && targetSelect.value !== itemValue) {
+          const option = document.createElement('option');
+          option.value = itemValue;
+          option.textContent = itemValue;
+          targetSelect.appendChild(option);
+          targetSelect.value = itemValue;
         }
-      
+
         // Trigger change event after setting value
         targetSelect.dispatchEvent(new Event('change', { bubbles: true }));
       } else if (mode === 'filter') {
@@ -22981,12 +22517,16 @@ async function autoSaveMultipleModels(field, value, options = {}) {
       const updatedNorm = new Set(
         modelUpdates.map(({ filePath }) => normalizePathForComparison(filePath))
       );
+      // Index once (first match wins, like findIndex): a findIndex per updated model normalized every
+      // library path for every selected model, which froze bulk edits on large selections.
+      const indexByNormPath = new Map();
+      gridContainer.currentModels.forEach((m, i) => {
+        const key = normalizePathForComparison(m.filePath || m.id || '');
+        if (!indexByNormPath.has(key)) indexByNormPath.set(key, i);
+      });
       for (const { filePath, model } of modelUpdates) {
-        const normalizedTarget = normalizePathForComparison(filePath);
-        const idx = gridContainer.currentModels.findIndex(m =>
-          normalizePathForComparison(m.filePath || m.id || '') === normalizedTarget
-        );
-        if (idx !== -1) {
+        const idx = indexByNormPath.get(normalizePathForComparison(filePath));
+        if (idx !== undefined) {
           gridContainer.currentModels[idx] = { ...model };
         }
       }
@@ -24218,8 +23758,8 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
   // Only check if it's NOT a zip entry (zip entries have :: in filePath)
   // Note: isZipEntry is already declared earlier in the function (line 7805)
   const isZipFile = !isZipEntry && (
-    (model.filePath && model.filePath.toLowerCase().endsWith('.zip')) || 
-    (displayFileName && displayFileName.toLowerCase().endsWith('.zip'))
+    (model.filePath && isArchiveFileName(model.filePath)) || 
+    (displayFileName && isArchiveFileName(displayFileName))
   );
   
   // In detailed view, add file name directly after thumbnail, not in fileInfo
@@ -24384,7 +23924,7 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
           if (lastSlash > 0) {
             directoryFilterPath = model.filePath.substring(0, lastSlash);
             // Ensure we have a valid directory path (not a file path)
-            if (!directoryFilterPath || directoryFilterPath.endsWith('.zip') || directoryFilterPath.endsWith('.stl') || directoryFilterPath.endsWith('.3mf')) {
+            if (!directoryFilterPath || isArchiveFileName(directoryFilterPath) || directoryFilterPath.endsWith('.stl') || directoryFilterPath.endsWith('.3mf')) {
               // If somehow we got a file path, extract the parent directory again
               const parentSlash = Math.max(directoryFilterPath.lastIndexOf('\\'), directoryFilterPath.lastIndexOf('/'));
               directoryFilterPath = parentSlash > 0 ? directoryFilterPath.substring(0, parentSlash) : '';
@@ -24397,7 +23937,7 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
         // Validate that we have a directory path, not a file path
         // Check for common file extensions (case-insensitive)
         const lowerPath = directoryFilterPath.toLowerCase();
-        if (directoryFilterPath && (lowerPath.endsWith('.zip') || lowerPath.endsWith('.stl') || lowerPath.endsWith('.3mf') || lowerPath.endsWith('.obj') || lowerPath.endsWith('.ply'))) {
+        if (directoryFilterPath && (isArchiveFileName(lowerPath) || lowerPath.endsWith('.stl') || lowerPath.endsWith('.3mf') || lowerPath.endsWith('.obj') || lowerPath.endsWith('.ply'))) {
           console.warn('Directory filter appears to be a file path, extracting parent directory:', directoryFilterPath);
           const lastSlash = Math.max(directoryFilterPath.lastIndexOf('\\'), directoryFilterPath.lastIndexOf('/'));
           directoryFilterPath = lastSlash > 0 ? directoryFilterPath.substring(0, lastSlash) : '';
@@ -24826,7 +24366,7 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
             if (lastSlash > 0) {
               directoryFilterPath = model.filePath.substring(0, lastSlash);
               // Ensure we have a valid directory path (not a file path)
-              if (!directoryFilterPath || directoryFilterPath.endsWith('.zip') || directoryFilterPath.endsWith('.stl') || directoryFilterPath.endsWith('.3mf')) {
+              if (!directoryFilterPath || isArchiveFileName(directoryFilterPath) || directoryFilterPath.endsWith('.stl') || directoryFilterPath.endsWith('.3mf')) {
                 // If somehow we got a file path, extract the parent directory again
                 const parentSlash = Math.max(directoryFilterPath.lastIndexOf('\\'), directoryFilterPath.lastIndexOf('/'));
                 directoryFilterPath = parentSlash > 0 ? directoryFilterPath.substring(0, parentSlash) : '';
@@ -24839,7 +24379,7 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
           // Validate that we have a directory path, not a file path
           // Check for common file extensions (case-insensitive)
           const lowerPath = directoryFilterPath.toLowerCase();
-          if (directoryFilterPath && (lowerPath.endsWith('.zip') || lowerPath.endsWith('.stl') || lowerPath.endsWith('.3mf') || lowerPath.endsWith('.obj') || lowerPath.endsWith('.ply'))) {
+          if (directoryFilterPath && (isArchiveFileName(lowerPath) || lowerPath.endsWith('.stl') || lowerPath.endsWith('.3mf') || lowerPath.endsWith('.obj') || lowerPath.endsWith('.ply'))) {
             console.warn('Directory filter appears to be a file path, extracting parent directory:', directoryFilterPath);
             const lastSlash = Math.max(directoryFilterPath.lastIndexOf('\\'), directoryFilterPath.lastIndexOf('/'));
             directoryFilterPath = lastSlash > 0 ? directoryFilterPath.substring(0, lastSlash) : '';
@@ -24903,7 +24443,7 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
       
       designerItem.innerHTML = `
         <span class="metadata-icon">👤</span>
-        <span class="metadata-value designer-info" style="color: #ccc; display: inline-block;" title="${designerValue}">${designerValue}</span>
+        <span class="metadata-value designer-info" style="color: #ccc; display: inline-block;" title="${escapeHtmlAttr(designerValue)}">${escapeHtml(designerValue)}</span>
       `;
       
       // Add click handler to filter by designer
@@ -24930,7 +24470,7 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
       sourceItem.className = 'metadata-item source-item';
       sourceItem.innerHTML = `
         <span class="metadata-icon">🔗</span>
-        <span class="metadata-value source-info" style="color: #ccc" title="${sourceValue}">${sourceValue}</span>
+        <span class="metadata-value source-info" style="color: #ccc" title="${escapeHtmlAttr(sourceValue)}">${escapeHtml(sourceValue)}</span>
       `;
       metadataContainer.appendChild(sourceItem);
     }
@@ -24945,7 +24485,7 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
       
       parentItem.innerHTML = `
         <span class="metadata-icon">📦</span>
-        <span class="metadata-value parent-info" style="color: #ccc" title="${parentValue}">${parentValue}</span>
+        <span class="metadata-value parent-info" style="color: #ccc" title="${escapeHtmlAttr(parentValue)}">${escapeHtml(parentValue)}</span>
       `;
       
       // Add click handler to filter by parent model
@@ -24975,7 +24515,7 @@ function createModelItem(model, viewMode = null, thumbPriority = THUMB_PRIORITY_
       
       licenseItem.innerHTML = `
         <span class="metadata-icon">📜</span>
-        <span class="metadata-value license-info" style="color: #ccc" title="${licenseValue}">${licenseValue}</span>
+        <span class="metadata-value license-info" style="color: #ccc" title="${escapeHtmlAttr(licenseValue)}">${escapeHtml(licenseValue)}</span>
       `;
       
       // Add click handler to filter by license
@@ -25839,7 +25379,90 @@ let currentBundleDetailsGroupKey = null;
 let currentBundleDetailsRecord = null;
 let bundleDetailsRequest = 0;
 
+// Parent model group notes: { [groupKey]: text } in the parentModelGroupNotes setting.
+// groupKey is `parent:<parent model name, lowercased>`, as for group thumbnail preferences.
+const parentModelGroupNotes = {};
+let parentModelGroupNotesLoading = null;
+let parentModelGroupNotesSaveTimer = null;
+
+function loadParentModelGroupNotes() {
+  if (!parentModelGroupNotesLoading) {
+    parentModelGroupNotesLoading = (async () => {
+      try {
+        if (!window.electron?.getSetting) return;
+        const raw = await window.electron.getSetting('parentModelGroupNotes');
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === 'object') Object.assign(parentModelGroupNotes, parsed);
+      } catch (error) {
+        console.error('Failed to load parent model group notes:', error);
+      }
+    })();
+  }
+  return parentModelGroupNotesLoading;
+}
+
+function getParentModelGroupNote(groupKey) {
+  return (groupKey && parentModelGroupNotes[groupKey]) || '';
+}
+
+async function saveParentModelGroupNote(groupKey, text) {
+  if (!groupKey) return;
+  await loadParentModelGroupNotes();
+  const value = String(text || '');
+  if (value.trim()) parentModelGroupNotes[groupKey] = value;
+  else delete parentModelGroupNotes[groupKey];
+  try {
+    if (window.electron?.saveSetting) {
+      await window.electron.saveSetting('parentModelGroupNotes', JSON.stringify(parentModelGroupNotes));
+    }
+  } catch (error) {
+    console.error('Failed to save parent model group notes:', error);
+  }
+  // Card hover text shows the note
+  document.querySelectorAll('.parent-model-group').forEach((el) => {
+    if (el.dataset.groupKey === groupKey && typeof el._setGroupTitle === 'function') el._setGroupTitle();
+  });
+}
+
+// Save what is in the notes box now (before the panel switches groups or closes).
+function flushParentModelGroupNote() {
+  const notesEl = document.getElementById('bundle-notes');
+  if (parentModelGroupNotesSaveTimer) {
+    clearTimeout(parentModelGroupNotesSaveTimer);
+    parentModelGroupNotesSaveTimer = null;
+  }
+  const key = notesEl?.dataset.groupKey;
+  if (!key || notesEl.value === getParentModelGroupNote(key)) return;
+  saveParentModelGroupNote(key, notesEl.value);
+}
+
+async function showParentModelGroupNotes(groupRecord) {
+  const group = document.getElementById('bundle-notes-group');
+  const notesEl = document.getElementById('bundle-notes');
+  if (!group || !notesEl) return;
+  flushParentModelGroupNote();
+  if (groupRecord?.groupKind !== 'parentModel' || !groupRecord.groupKey) {
+    group.hidden = true;
+    delete notesEl.dataset.groupKey;
+    notesEl.value = '';
+    return;
+  }
+  await loadParentModelGroupNotes();
+  notesEl.dataset.groupKey = groupRecord.groupKey;
+  notesEl.value = getParentModelGroupNote(groupRecord.groupKey);
+  group.hidden = false;
+  if (!notesEl._parentNotesWired) {
+    notesEl._parentNotesWired = true;
+    notesEl.addEventListener('input', () => {
+      if (parentModelGroupNotesSaveTimer) clearTimeout(parentModelGroupNotesSaveTimer);
+      parentModelGroupNotesSaveTimer = setTimeout(flushParentModelGroupNote, 600);
+    });
+    notesEl.addEventListener('blur', flushParentModelGroupNote);
+  }
+}
+
 function hideBundleDetailsPanel() {
+  flushParentModelGroupNote();
   bundleDetailsRequest += 1;
   const panel = document.getElementById('bundle-details');
   if (panel) panel.classList.add('hidden');
@@ -25934,7 +25557,7 @@ async function showBundleDetails(groupRecord) {
 
   const kindLabel = groupRecord.groupKind === 'parentModel'
     ? 'Parent model'
-    : (groupRecord.groupKind === 'zip' || bundleKind === 'zip' ? 'ZIP archive' : 'Folder bundle');
+    : (groupRecord.groupKind === 'zip' || bundleKind === 'zip' ? `${archiveTypeLabel(children[0]?.filePath)} archive` : 'Folder bundle');
   if (titleEl) titleEl.textContent = groupLabel;
   if (subtitleEl) subtitleEl.textContent = `${kindLabel} • ${children.length} file${children.length === 1 ? '' : 's'}`;
 
@@ -25991,6 +25614,7 @@ async function showBundleDetails(groupRecord) {
     showPathBtn.disabled = !containerPath;
   }
 
+  await showParentModelGroupNotes(groupRecord);
   await loadBundleDetailsTags(groupRecord);
   if (request !== bundleDetailsRequest) return;
 
@@ -26288,7 +25912,15 @@ function createParentModelGroupItem(groupRecord, viewMode = null) {
   item.tabIndex = 0;
   item.setAttribute('role', 'button');
   item.setAttribute('aria-expanded', groupRecord.expanded ? 'true' : 'false');
-  item.title = `${groupRecord.expanded ? 'Collapse' : 'Expand'} ${groupLabel}`;
+  item._setGroupTitle = () => {
+    const note = groupRecord?.groupKind === 'parentModel' ? getParentModelGroupNote(groupRecord.groupKey).trim() : '';
+    const noteText = note.length > 300 ? `${note.slice(0, 300)}…` : note;
+    item.title = `${groupRecord.expanded ? 'Collapse' : 'Expand'} ${groupLabel}${noteText ? `\n\nNotes: ${noteText}` : ''}`;
+  };
+  item._setGroupTitle();
+  if (groupRecord?.groupKind === 'parentModel') {
+    loadParentModelGroupNotes().then(() => { item._setGroupTitle(); });
+  }
 
   const thumbnailWrap = document.createElement('div');
   thumbnailWrap.className = 'parent-model-group-thumbnail';
@@ -26345,7 +25977,7 @@ function createParentModelGroupItem(groupRecord, viewMode = null) {
   const childCount = groupRecord.children.length;
   const printLabel = bundlePrint ? bundlePrint.label : `${printedCount}/${childCount} printed`;
   const isBundleGroup = groupRecord?.groupKind === 'bundle' || groupRecord?.groupKind === 'zip';
-  const kindLabel = bundleKind === 'zip' || groupRecord?.groupKind === 'zip' ? 'zip archive' : (groupRecord?.groupKind === 'bundle' ? 'folder' : '');
+  const kindLabel = bundleKind === 'zip' || groupRecord?.groupKind === 'zip' ? `${archiveTypeLabel(groupRecord.children[0]?.filePath).toLowerCase()} archive` : (groupRecord?.groupKind === 'bundle' ? 'folder' : '');
 
   if (view === 'list') {
     const fileInfo = document.createElement('div');
@@ -26365,13 +25997,42 @@ function createParentModelGroupItem(groupRecord, viewMode = null) {
     nameCol.appendChild(titleRow);
     fileInfo.appendChild(nameCol);
     const groupCols = summarizeListViewGroupColumns(groupRecord);
-    fileInfo.appendChild(createListViewColumnCell('size', 'file-size-column', groupCols.size || '—'));
+    const sizeCol = createListViewColumnCell('size', 'file-size-column', groupCols.size || '—');
+    fileInfo.appendChild(sizeCol);
     const dateCol = createListViewColumnCell('dateadded', 'date-added-column', groupCols.dateAdded || '—');
     if (groupCols.dateAddedTitle) dateCol.title = groupCols.dateAddedTitle;
     fileInfo.appendChild(dateCol);
     const directoryCol = createListViewColumnCell('directory', 'directory-info-column', groupCols.directory || '—');
     if (groupCols.directoryFull || groupCols.directory) {
       directoryCol.title = groupCols.directoryFull || groupCols.directory;
+    }
+    // Match the file rows: size and date centred in monospace, folder as a blue link that filters
+    for (const col of [sizeCol, dateCol]) {
+      col.style.display = 'flex';
+      col.style.alignItems = 'center';
+      col.style.justifyContent = 'center';
+      const span = col.firstElementChild;
+      if (span && span.textContent !== '—') span.style.fontFamily = 'monospace';
+    }
+    directoryCol.style.display = 'flex';
+    directoryCol.style.alignItems = 'center';
+    const directorySpan = directoryCol.firstElementChild;
+    const directoryFilterPath = groupCols.directoryFull || '';
+    if (directorySpan && directoryFilterPath) {
+      directorySpan.className = 'directory-info';
+      directorySpan.style.color = '#4a9eff';
+      directorySpan.style.fontWeight = '500';
+      directorySpan.style.flex = '1';
+      directorySpan.style.minWidth = '0';
+      directoryCol.style.cursor = 'pointer';
+      directoryCol.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.currentDirectoryFilter = directoryFilterPath;
+        if (window.viewingEntireLibrary) window.viewingEntireLibrary = false;
+        if (typeof window.applyViewForCurrentFolder === 'function') await window.applyViewForCurrentFolder();
+        if (typeof window.performCombinedSearch === 'function') await window.performCombinedSearch();
+      });
     }
     fileInfo.appendChild(directoryCol);
     const designerCol = createListViewColumnCell('designer', 'designer-info-column', groupCols.designer || '—');
@@ -26684,7 +26345,24 @@ function createVirtualGridShell(model, view, rowHeight) {
 }
 
 // Virtual grid function—renders only items visible in the scroll window.
+// An exception partway through used to leave container.isRendering stuck at true, after which every
+// render only queued pendingModels and the grid stopped updating until reload.
 function renderVirtualGrid(models) {
+  try {
+    return renderVirtualGridImpl(models);
+  } catch (error) {
+    const container = document.querySelector('.file-grid');
+    if (container) {
+      container.isRendering = false;
+      const pending = container.pendingModels;
+      container.pendingModels = null;
+      if (pending) setTimeout(() => renderVirtualGrid(pending), 0);
+    }
+    throw error;
+  }
+}
+
+function renderVirtualGridImpl(models) {
   const container = document.querySelector('.file-grid');
   if (!container) return;
 

@@ -48,16 +48,22 @@ function listIgnored(db) {
 /** Accepts either an array of groups or a { hash: files[] } map. */
 function filterIgnoredGroups(db, groups) {
   ensureSchema(db);
+  // One query for the ignore list instead of a prepare + query per duplicate group.
+  const ignored = new Set(db.prepare('SELECT hash FROM dedup_ignores').all().map((r) => String(r.hash)));
+  const isIgnoredHash = (hash) => {
+    const h = String(hash || '').trim();
+    return !!h && ignored.has(h);
+  };
   if (Array.isArray(groups)) {
     return groups.filter((g) => {
       const hash = g.hash || g.contentHash || (g.models && g.models[0] && g.models[0].hash);
-      return !hash || !isIgnored(db, hash);
+      return !hash || !isIgnoredHash(hash);
     });
   }
   if (!groups || typeof groups !== 'object') return {};
   const result = {};
   for (const [hash, files] of Object.entries(groups)) {
-    if (isIgnored(db, hash)) continue;
+    if (isIgnoredHash(hash)) continue;
     result[hash] = files;
   }
   return result;

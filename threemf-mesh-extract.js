@@ -45,8 +45,14 @@ const MESH_BLOCK_RE = /<(?:\w+:)?mesh\b[^>]*>([\s\S]*?)<\/(?:\w+:)?mesh>/gi;
 const VERTEX_TAG_RE = /<(?:\w+:)?vertex\s[^>]*\/?>/gi;
 const TRIANGLE_TAG_RE = /<(?:\w+:)?triangle\s[^>]*\/?>/gi;
 
+// Called three times per vertex and per triangle; build each attribute's regex once.
+const ATTR_RE_CACHE = new Map();
 function attrFromTag(tag, name) {
-  const re = new RegExp(`\\b${name}="([^"]*)"`, 'i');
+  let re = ATTR_RE_CACHE.get(name);
+  if (!re) {
+    re = new RegExp(`\\b${name}="([^"]*)"`, 'i');
+    ATTR_RE_CACHE.set(name, re);
+  }
   const m = tag.match(re);
   return m ? m[1] : '0';
 }
@@ -83,21 +89,30 @@ function parseVerticesFast(xmlText) {
   return positions.subarray(0, count);
 }
 
-function mergeMeshBuffers(target, positions, indices, vertexOffset) {
-  const basePos = target.positions.length;
-  const mergedPos = new Float32Array(basePos + positions.length);
-  mergedPos.set(target.positions, 0);
-  mergedPos.set(positions, basePos);
-
-  const baseIdx = target.indices.length;
-  const mergedIdx = new Uint32Array(baseIdx + indices.length);
-  mergedIdx.set(target.indices, 0);
-  for (let i = 0; i < indices.length; i++) {
-    mergedIdx[baseIdx + i] = indices[i] + vertexOffset;
+// Join mesh parts into one exactly sized positions / indices pair (each part copied once).
+// A part's indices are shifted by the number of vertices in the parts before it.
+function concatMeshParts(parts) {
+  let positionCount = 0;
+  let indexCount = 0;
+  for (const part of parts) {
+    positionCount += part.positions.length;
+    indexCount += part.indices.length;
   }
-
-  target.positions = mergedPos;
-  target.indices = mergedIdx;
+  const positions = new Float32Array(positionCount);
+  const indices = new Uint32Array(indexCount);
+  let positionOffset = 0;
+  let indexOffset = 0;
+  for (const part of parts) {
+    positions.set(part.positions, positionOffset);
+    const vertexOffset = positionOffset / 3;
+    const src = part.indices;
+    for (let i = 0; i < src.length; i++) {
+      indices[indexOffset + i] = src[i] + vertexOffset;
+    }
+    positionOffset += part.positions.length;
+    indexOffset += src.length;
+  }
+  return { positions, indices };
 }
 
 function extractTrianglesFromMeshBody(meshBody) {
@@ -148,11 +163,7 @@ function listMeshBodies(xmlText) {
  * Extract full mesh geometry (no sampling). Processes each <mesh> separately.
  */
 function extractMeshFromXml(xmlText) {
-  const merged = {
-    positions: new Float32Array(0),
-    indices: new Uint32Array(0)
-  };
-
+  const parts = [];
   let sourceTriangles = 0;
 
   for (const meshBody of listMeshBodies(xmlText)) {
@@ -163,10 +174,11 @@ function extractMeshFromXml(xmlText) {
     sourceTriangles += tri.sourceTriangles;
 
     if (tri.keptTriangles > 0) {
-      mergeMeshBuffers(merged, positions, tri.indices, merged.positions.length / 3);
+      parts.push({ positions, indices: tri.indices });
     }
   }
 
+  const merged = concatMeshParts(parts);
   return {
     positions: merged.positions,
     indices: merged.indices,
@@ -375,17 +387,12 @@ function extractAllMeshesFast(modelXmlParts, targetTriangles = PREVIEW_3MF_TARGE
     throw new Error('No geometry data found in 3MF model');
   }
 
-  const merged = {
-    positions: new Float32Array(0),
-    indices: new Uint32Array(0)
-  };
-
+  const parts = [];
   for (const xml of modelXmlParts) {
     const part = extractMeshFromXml(xml);
-    if (part.keptTriangles > 0) {
-      mergeMeshBuffers(merged, part.positions, part.indices, merged.positions.length / 3);
-    }
+    if (part.keptTriangles > 0) parts.push(part);
   }
+  const merged = concatMeshParts(parts);
 
   if (merged.indices.length === 0) {
     throw new Error('No geometry data found in 3MF model');

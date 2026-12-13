@@ -314,6 +314,13 @@ console.log('[Preview] preview.js script loaded');
     return json;
   }
 
+  // Error text and 3MF part names come from files; they must not be parsed as HTML.
+  function escapePreviewHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
   function resetPreviewLoadingUI() {
     const loading = document.getElementById('preview-loading');
     if (!loading) return;
@@ -409,6 +416,12 @@ console.log('[Preview] preview.js script loaded');
     }
     const closeBtn = document.getElementById('close-preview');
     const resetBtn = document.getElementById('preview-reset-view');
+
+    // Error-state buttons call dialog.close() directly; without this the render loop kept running hidden.
+    // closePreview() clears previewAnimationId, so its own dialog.close() does not re-enter here.
+    dialog.addEventListener('close', () => {
+      if (previewAnimationId || preview3mfRequestId) closePreview();
+    });
 
     // Close button handler - force close even if loading
     closeBtn.addEventListener('click', () => {
@@ -545,6 +558,8 @@ console.log('[Preview] preview.js script loaded');
 
     // Wait a bit for dialog to fully render before initializing Three.js
     await new Promise(resolve => setTimeout(resolve, 100));
+    // Closed (or another preview opened) during the wait: don't start a renderer on a hidden dialog.
+    if (loadToken !== previewLoadToken) return;
 
     hideImageOnlyPreview();
     // Initialize Three.js scene
@@ -569,7 +584,7 @@ console.log('[Preview] preview.js script loaded');
       loading.innerHTML = `
         <div style="color: #ff6b6b; text-align: center; padding: 20px; max-width: 500px;">
           <p style="font-size: 18px; font-weight: 600; margin-bottom: 10px;">Error loading model</p>
-          <p style="font-size: 14px; line-height: 1.6; white-space: pre-line;">${displayMessage}</p>
+          <p style="font-size: 14px; line-height: 1.6; white-space: pre-line;">${escapePreviewHtml(displayMessage)}</p>
           <button onclick="document.getElementById('preview-dialog').close()" 
                   style="margin-top: 20px; padding: 10px 20px; background: rgba(255,255,255,0.1); 
                          border: 1px solid rgba(255,255,255,0.2); border-radius: 8px; 
@@ -897,7 +912,7 @@ console.log('[Preview] preview.js script loaded');
   function isPreviewableExtension(ext) {
     return ext === 'stl' || ext === '3mf' || ext === 'obj' || ext === 'ply'
       || ext === 'step' || ext === 'stp' || ext === 'lys' || ext === 'igs' || ext === 'iges'
-      || ext === 'f3d' || ext === 'chitubox' || ext === 'voxl';
+      || ext === 'f3d' || ext === 'chitubox' || ext === 'voxl' || ext === 'lyl';
   }
 
   function isImageOnlyPreviewExtension(ext) {
@@ -941,7 +956,8 @@ console.log('[Preview] preview.js script loaded');
       ext === 'f3d' ? window.electron?.getF3DImages
         : ext === 'chitubox' ? window.electron?.getChituboxImages
           : ext === 'voxl' ? window.electron?.getVoxlImages
-            : null;
+            : ext === 'lyl' ? window.electron?.get3MFImages
+              : null;
     if (typeof getter !== 'function') {
       throw new Error(`${ext.toUpperCase()} preview is not available`);
     }
@@ -1001,7 +1017,22 @@ console.log('[Preview] preview.js script loaded');
       return { __imageOnlyPreview: true, dataUrl, label };
     }
 
-    if (ext === 'step' || ext === 'stp' || ext === 'lys' || ext === 'obj' || ext === 'ply' || ext === 'igs' || ext === 'iges') {
+    // Layerling: show the project's embedded image when it has one; otherwise render its STL sources below.
+    if (ext === 'lyl') {
+      let dataUrl = null;
+      try {
+        dataUrl = await loadEmbeddedPreviewDataUrl(filePath, ext);
+      } catch (_) { /* fall back to the STL sources */ }
+      if (loadToken !== previewLoadToken) {
+        throw new Error('Preview cancelled');
+      }
+      if (dataUrl) {
+        previewFrom3mf = false;
+        return { __imageOnlyPreview: true, dataUrl, label: 'Layerling' };
+      }
+    }
+
+    if (ext === 'step' || ext === 'stp' || ext === 'lys' || ext === 'lyl' || ext === 'obj' || ext === 'ply' || ext === 'igs' || ext === 'iges') {
       if (typeof window.loadModel !== 'function') {
         throw new Error('3D loader is not available');
       }
@@ -1009,6 +1040,8 @@ console.log('[Preview] preview.js script loaded');
       if (loading && loading.querySelector('p')) {
         const cad = ext === 'lys'
           ? 'Parsing LYS mesh...\nLarge supported scenes can take a moment.'
+          : ext === 'lyl'
+            ? 'Loading Layerling STL sources...'
           : (ext === 'igs' || ext === 'iges')
             ? 'Tessellating IGES file...\nThis can take time for large CAD models.'
             : (ext === 'step' || ext === 'stp')
@@ -1216,6 +1249,7 @@ console.log('[Preview] preview.js script loaded');
 
     dialog.showModal();
     await new Promise((resolve) => setTimeout(resolve, 100));
+    if (loadToken !== previewLoadToken) return;
     initPreviewScene();
 
     const root = new THREE.Group();
@@ -1243,7 +1277,7 @@ console.log('[Preview] preview.js script loaded');
         const center = box.getCenter(new THREE.Vector3());
         const size = box.getSize(new THREE.Vector3());
         obj.position.sub(center);
-        placed.push({ obj, size });
+        placed.push({ obj, size, fileName: child.fileName });
       } catch (error) {
         const message = error && error.message ? error.message : '';
         if (message === 'Preview cancelled' || message.includes('Preview cancelled')) {
@@ -1284,7 +1318,8 @@ console.log('[Preview] preview.js script loaded');
       const row = Math.floor(index / cols);
       entry.obj.position.x = col * cellSpacing;
       entry.obj.position.z = -row * cellSpacing;
-      entry.obj.name = child.fileName || entry.obj.name || `Part ${index + 1}`;
+      // `child` is scoped to the load loop above; referencing it here threw and left the spinner up.
+      entry.obj.name = entry.fileName || entry.obj.name || `Part ${index + 1}`;
       entry.obj.userData.previewPart = true;
       entry.obj.userData.previewPartId = String(index);
       root.add(entry.obj);
@@ -1586,7 +1621,7 @@ console.log('[Preview] preview.js script loaded');
     if (!show) return;
     const current = previewFocusPartId;
     select.innerHTML = '<option value="all">All parts</option>' +
-      previewParts.map((part) => `<option value="${part.id}">${part.name}</option>`).join('');
+      previewParts.map((part) => `<option value="${escapePreviewHtml(part.id)}">${escapePreviewHtml(part.name)}</option>`).join('');
     select.value = previewParts.some((part) => part.id === current) ? current : 'all';
   }
 

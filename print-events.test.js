@@ -361,6 +361,47 @@ test('save helper maps legacy printed checkbox without wiping counts', () => {
   assert.strictEqual(preserved.print_status, 'want');
 });
 
+test('deleting a print event gives back the filament grams it deducted', () => {
+  const db = createDb();
+  const filamentCost = require('./filament-cost');
+  filamentCost.ensureSchema(db);
+  const modelId = insertModel(db, { filePath: 'grams.stl' });
+  const pla = db.prepare('INSERT INTO filaments (name, remaining_weight_g, spool_weight_g) VALUES (?, ?, ?)').run('PLA', 500, 1000).lastInsertRowid;
+  const petg = db.prepare('INSERT INTO filaments (name, remaining_weight_g, spool_weight_g) VALUES (?, ?, ?)').run('PETG', 30, 1000).lastInsertRowid;
+  const untracked = db.prepare('INSERT INTO filaments (name) VALUES (?)').run('No weight').lastInsertRowid;
+  // 2 copies x 50 g = 100 g, split 50 g per filament; PETG only has 30 g left.
+  const logged = printEvents.logPrintEvent(db, { modelId, outcome: 'printed', quantity: 2, filamentIds: [pla, petg], filamentGrams: 50 });
+  const weight = (id) => db.prepare('SELECT remaining_weight_g FROM filaments WHERE id = ?').get(id).remaining_weight_g;
+  assert.strictEqual(weight(pla), 450);
+  assert.strictEqual(weight(petg), 0);
+  const used = db.prepare('SELECT filament_id, grams_used FROM print_event_filaments WHERE event_id = ? ORDER BY filament_id').all(logged.eventId);
+  assert.deepStrictEqual(used.map((r) => r.grams_used), [50, 30]);
+  printEvents.deletePrintEvent(db, logged.eventId);
+  assert.strictEqual(weight(pla), 500);
+  assert.strictEqual(weight(petg), 30, 'restores what was actually taken, not the requested 50 g');
+
+  // Without grams nothing is recorded or restored; filaments without a tracked weight stay untracked.
+  const plain = printEvents.logPrintEvent(db, { modelId, outcome: 'printed', filamentIds: [pla, untracked] });
+  printEvents.deletePrintEvent(db, plain.eventId);
+  assert.strictEqual(weight(pla), 500);
+  assert.strictEqual(weight(untracked), null);
+
+  // Never refills past the spool weight (e.g. the user reset the spool to full in between).
+  const again = printEvents.logPrintEvent(db, { modelId, outcome: 'printed', filamentIds: [pla], filamentGrams: 200 });
+  db.prepare('UPDATE filaments SET remaining_weight_g = 1000 WHERE id = ?').run(pla);
+  printEvents.deletePrintEvent(db, again.eventId);
+  assert.strictEqual(weight(pla), 1000);
+  db.close();
+});
+
+test('older print_event_filaments tables gain grams_used', () => {
+  const db = createDb();
+  const cols = db.prepare('PRAGMA table_info(print_event_filaments)').all().map((c) => c.name);
+  assert.ok(cols.includes('grams_used'));
+  printEvents.ensurePrintLifecycleSchema(db); // idempotent
+  db.close();
+});
+
 if (process.exitCode) {
   process.exit(process.exitCode);
 }

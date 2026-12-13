@@ -242,6 +242,14 @@ function ensurePrintLifecycleSchema(db) {
       PRIMARY KEY(event_id, filament_id)
     )
   `).run();
+  // grams_used: grams actually taken from that filament's remaining weight when the event was logged,
+  // so deleting the event can give them back. NULL for older events and imported history.
+  try {
+    const linkCols = db.prepare('PRAGMA table_info(print_event_filaments)').all();
+    if (!linkCols.some((col) => col.name === 'grams_used')) {
+      db.prepare('ALTER TABLE print_event_filaments ADD COLUMN grams_used REAL').run();
+    }
+  } catch (_) {}
   db.prepare('CREATE INDEX IF NOT EXISTS idx_print_events_model_id ON print_events(model_id)').run();
   db.prepare('CREATE INDEX IF NOT EXISTS idx_print_events_printed_at ON print_events(printed_at)').run();
   db.prepare('CREATE INDEX IF NOT EXISTS idx_print_event_filaments_filament_id ON print_event_filaments(filament_id)').run();
@@ -276,6 +284,14 @@ function ensurePartsSchema(db) {
       PRIMARY KEY (event_id, part_id)
     )
   `).run();
+  // stock_deducted = 0 marks links that never took parts out of stock (imported history),
+  // so deleting that event must not add them back. Existing rows were all deducted.
+  try {
+    const linkCols = db.prepare('PRAGMA table_info(print_event_parts)').all();
+    if (!linkCols.some((col) => col.name === 'stock_deducted')) {
+      db.prepare('ALTER TABLE print_event_parts ADD COLUMN stock_deducted INTEGER NOT NULL DEFAULT 1').run();
+    }
+  } catch (_) {}
   db.prepare('CREATE INDEX IF NOT EXISTS idx_parts_name ON parts(name)').run();
   db.prepare('CREATE INDEX IF NOT EXISTS idx_print_event_parts_part_id ON print_event_parts(part_id)').run();
 }
@@ -315,8 +331,24 @@ function applyPartUsage(db, eventId, usages, copies) {
   }
 }
 
+// Give back the filament grams this event deducted (only events logged with grams_used recorded).
+function restoreFilamentGrams(db, eventId) {
+  let rows;
+  try {
+    rows = db.prepare('SELECT filament_id, grams_used FROM print_event_filaments WHERE event_id = ? AND grams_used > 0').all(eventId);
+  } catch (_) {
+    return; // grams_used column not there yet
+  }
+  if (!rows.length) return;
+  const filamentCost = require('./filament-cost');
+  for (const row of rows) {
+    filamentCost.restoreGrams(db, row.filament_id, Number(row.grams_used));
+  }
+}
+
 function restorePartUsage(db, eventId) {
-  const rows = db.prepare('SELECT part_id, quantity FROM print_event_parts WHERE event_id = ?').all(eventId);
+  const hasDeductedFlag = db.prepare('PRAGMA table_info(print_event_parts)').all().some((col) => col.name === 'stock_deducted');
+  const rows = db.prepare(`SELECT part_id, quantity FROM print_event_parts WHERE event_id = ?${hasDeductedFlag ? ' AND stock_deducted != 0' : ''}`).all(eventId);
   const restore = db.prepare('UPDATE parts SET quantity = quantity + ? WHERE id = ?');
   for (const row of rows) {
     restore.run(Number(row.quantity) || 0, row.part_id);
@@ -445,7 +477,11 @@ function logPrintEvent(db, payload) {
       try {
         const filamentCost = require('./filament-cost');
         filamentCost.ensureSchema(db);
-        filamentCost.deductFilamentUsage(db, filamentIds, grams * quantity);
+        const deductions = filamentCost.deductFilamentUsage(db, filamentIds, grams * quantity);
+        const recordGrams = db.prepare('UPDATE print_event_filaments SET grams_used = ? WHERE event_id = ? AND filament_id = ?');
+        for (const row of deductions) {
+          if (row.deducted > 0) recordGrams.run(row.deducted, eventId, row.id);
+        }
       } catch (_) { /* filament-cost optional at runtime */ }
     }
 
@@ -479,6 +515,7 @@ function deletePrintEvent(db, eventId) {
   return db.transaction(() => {
     const row = db.prepare('SELECT id, model_id, outcome FROM print_events WHERE id = ?').get(id);
     if (!row) throw new Error('Print event not found');
+    restoreFilamentGrams(db, id);
     db.prepare('DELETE FROM print_event_filaments WHERE event_id = ?').run(id);
     restorePartUsage(db, id);
     db.prepare('DELETE FROM print_events WHERE id = ?').run(id);

@@ -215,6 +215,12 @@ async function extractZipEntryBuffer(zipPath, entryPath) {
   }
 
   return withZipFileLock(zipPath, async () => {
+    // .rar / .7z entries use the same `archive::entry` paths; 7-Zip (WASM) reads them.
+    const archiveFormats = require('./archive-formats');
+    if (archiveFormats.isSevenZipArchivePath(zipPath)) {
+      return archiveFormats.extractSevenZipEntryBuffer(zipPath, entryPath);
+    }
+
     let lastError;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {

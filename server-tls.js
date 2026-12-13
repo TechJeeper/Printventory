@@ -207,7 +207,16 @@ function handleAcmeOrRedirectRequest(req, res, { getSetting, appPort = 5000, tls
   const url = req.url || '';
   const match = url.match(/^\/\.well-known\/acme-challenge\/([^/?#]+)/);
   if (match) {
-    const auth = getHttp01KeyAuthorization(decodeURIComponent(match[1]));
+    // A malformed escape (e.g. /%E0) throws URIError; unguarded, any client could raise it in the main process.
+    let token;
+    try {
+      token = decodeURIComponent(match[1]);
+    } catch (_) {
+      res.statusCode = 400;
+      res.end();
+      return;
+    }
+    const auth = getHttp01KeyAuthorization(token);
     if (!auth) {
       res.statusCode = 404;
       res.end();

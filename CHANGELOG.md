@@ -4,6 +4,29 @@ All notable changes contributed via pull request are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.5] - 2026-12-13
+
+### New
+- RAR and 7z archives: models inside `.rar` (RAR4, RAR5, solid and split) and `.7z` files are scanned, previewed and extracted like zips. The setting is now "Enable Archive Support (ZIP, RAR, 7Z)". Password-protected archive entries are skipped.
+- Copy Tags / Paste Tags in the right-click menu: copy one model's tags, then add them to or replace the tags on other models.
+- Notes on parent model groups, saved automatically and shown when hovering the group card.
+- Library import now restores printers, maintenance logs and reminders, parts, slicers and print history, without duplicating anything on re-import.
+- New installs start with the Low Contrast theme.
+
+### Fixes
+- Deleting a print event gives back the filament grams it used, and parts are only returned to stock if they were taken from it.
+- "Extract Zip Archive" extracts the whole archive into its own folder, keeps existing files and skips macOS junk entries.
+- Large libraries load faster (about 4x on 20,000 models) and 3MF mesh loading is faster.
+
+### UI / UX
+- Model details show the path on one line, with a toggle for the full folder tree.
+- Numeric filters, Settings fields and List view group rows line up with the rest of the layout; the Flatten button is no longer cut off.
+- Grid cards align their details across a row; the New badge and image counter no longer collide with the image arrows and menu bar.
+- The sidebar no longer shows the large and compact headers at the same time while scrolling.
+
+### Build
+- Adds the 7z-wasm dependency (7-Zip compiled to WebAssembly, LGPL-2.1 with the unRAR restriction).
+
 ## [3.0.4] - 2026-12-10
 
 ### Fixes

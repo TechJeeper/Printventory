@@ -96,7 +96,7 @@ function findSimilar(db, modelId, limitOrOpts) {
   const seed = getEmbedding(db, modelId);
   if (!seed || !seed.embedding) return [];
   const rows = db.prepare(`
-    SELECT e.model_id, e.description, e.embedding, m.fileName, m.filePath, m.thumbnail
+    SELECT e.model_id, e.description, e.embedding, m.fileName, m.filePath
     FROM model_embeddings e
     JOIN models m ON m.id = e.model_id
     WHERE e.model_id != ? AND e.embedding IS NOT NULL
@@ -111,13 +111,23 @@ function findSimilar(db, modelId, limitOrOpts) {
       modelId: row.model_id,
       fileName: row.fileName,
       filePath: row.filePath,
-      thumbnail: row.thumbnail,
+      thumbnail: null,
       description: row.description,
       score
     });
   }
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, Math.max(1, Math.min(Number(limit) || 12, 100)));
+  // Thumbnails are large data URLs: load them only for the rows returned, not every candidate.
+  return attachThumbnails(db, scored.slice(0, Math.max(1, Math.min(Number(limit) || 12, 100))));
+}
+
+function attachThumbnails(db, items) {
+  const get = db.prepare('SELECT thumbnail FROM models WHERE id = ?');
+  for (const item of items) {
+    const row = get.get(item.model_id);
+    item.thumbnail = row ? row.thumbnail : null;
+  }
+  return items;
 }
 
 /** Deterministic stub embedding from text for offline tests / bootstrap. */

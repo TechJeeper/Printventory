@@ -124,6 +124,10 @@ async function handleParseMessage(e) {
       const buffer = tightArrayBuffer(modelBuffer) || await fetchArrayBuffer(url);
       const object = parseLysDocument(buffer);
       processObject(object, id);
+    } else if (fileExtension === 'lyl') {
+      const buffer = tightArrayBuffer(modelBuffer) || await fetchArrayBuffer(url);
+      const object = parseLylDocument(buffer);
+      processObject(object, id);
     } else {
       throw new Error(`Unsupported file type: ${fileExtension}`);
     }
@@ -334,6 +338,61 @@ function parseLysDocument(buffer) {
   return group;
 }
 
+/**
+ * Layerling .lyl projects are ZIPs. Their finished shapes are stored in a
+ * Layerling-only mesh format, but the STLs the user imported are kept under
+ * assets/source/. Render those, centred and laid out left to right, so the
+ * parts do not pile up at their own origins.
+ */
+function parseLylDocument(buffer) {
+  let entries;
+  try {
+    entries = fflate.unzipSync(new Uint8Array(buffer), {
+      filter: (file) => /\.stl$/i.test(file.name) && !/(^|\/)__macosx\//i.test(file.name)
+    });
+  } catch (error) {
+    throw new Error(`Could not open LYL archive: ${workerErrorMessage(error)}`);
+  }
+  const names = Object.keys(entries);
+  const sourceNames = names.filter((n) => /^assets\/source\//i.test(n));
+  const stlNames = (sourceNames.length ? sourceNames : names).sort();
+  if (!stlNames.length) throw new Error('No STL source meshes found in LYL file');
+
+  const loader = new THREE.STLLoader();
+  const group = new THREE.Group();
+  const GAP = 5;
+  let cursorX = 0;
+  for (const name of stlNames) {
+    const stlBuffer = tightArrayBuffer(entries[name]);
+    let geometry;
+    try {
+      if (classifyStlBuffer(stlBuffer) === 'binary') {
+        const triangleCount = new DataView(stlBuffer).getUint32(80, true);
+        const expected = 84 + triangleCount * 50;
+        geometry = loader.parse(stlBuffer.byteLength === expected ? stlBuffer : stlBuffer.slice(0, expected));
+      } else {
+        geometry = loader.parse(stlBuffer);
+      }
+    } catch (_) {
+      continue;
+    }
+    const position = geometry && geometry.attributes && geometry.attributes.position;
+    if (!position || position.count < 3) continue;
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox;
+    const width = box.max.x - box.min.x;
+    geometry.translate(
+      cursorX - box.min.x,
+      -(box.min.y + box.max.y) / 2,
+      -box.min.z
+    );
+    cursorX += width + GAP;
+    group.add(new THREE.Mesh(geometry));
+  }
+  if (group.children.length === 0) throw new Error('No readable STL meshes found in LYL file');
+  return group;
+}
+
 function ensureRenderableNormals(geometry) {
   const position = geometry.attributes && geometry.attributes.position;
   if (!position || !position.array || position.array.length < 9) return;
@@ -348,7 +407,9 @@ function ensureRenderableNormals(geometry) {
 
 function processObject(object, id) {
   const geometries = [];
-  const transferables = [];
+  // A Set: 3MF composites clone meshes that share one geometry, and listing the same ArrayBuffer
+  // twice in the transfer list makes postMessage throw DataCloneError.
+  const transferables = new Set();
 
   if (object.isBufferGeometry) {
     object.computeBoundingBox();
@@ -374,7 +435,7 @@ function processObject(object, id) {
     return;
   }
 
-  self.postMessage({ id, success: true, geometries }, transferables);
+  self.postMessage({ id, success: true, geometries }, Array.from(transferables));
 }
 
 function extractGeometry(geometry, matrix, transferables, color) {
@@ -384,10 +445,10 @@ function extractGeometry(geometry, matrix, transferables, color) {
   const uvArray = geometry.attributes.uv ? geometry.attributes.uv.array : null;
   const indexArray = geometry.index ? geometry.index.array : null;
 
-  if (posArray) transferables.push(posArray.buffer);
-  if (normArray) transferables.push(normArray.buffer);
-  if (uvArray) transferables.push(uvArray.buffer);
-  if (indexArray) transferables.push(indexArray.buffer);
+  if (posArray) transferables.add(posArray.buffer);
+  if (normArray) transferables.add(normArray.buffer);
+  if (uvArray) transferables.add(uvArray.buffer);
+  if (indexArray) transferables.add(indexArray.buffer);
 
   return {
     position: posArray,

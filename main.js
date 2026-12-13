@@ -10,6 +10,7 @@ const { Worker } = require('worker_threads');
 const { deriveBundleFromFilePath } = require('./bundle-keys');
 const spoolman = require('./spoolman');
 const printEvents = require('./print-events');
+const libraryImport = require('./library-import');
 const printerManager = require('./printer-manager');
 const printerDiscovery = require('./printer-discovery');
 const { buildFolderForest, directoryFilterLikePrefix } = require('./folder-tree-lib');
@@ -40,7 +41,7 @@ const {
   isExcludedPath
 } = require('./scan-skip');
 const { clampFolderLevels } = require('./library-context');
-const { applyFolderTagsToModels: applyFolderTagsInDb, shouldAutoTagNewScanFiles, findTagIdByName, ensureTagId } = require('./folder-tags');
+const { applyFolderTagsToModels: applyFolderTagsInDb, shouldAutoTagNewScanFiles, findTagIdByName, ensureTagId, getTagNamesForPath, pasteTagsToModels } = require('./folder-tags');
 const { repairModelTags } = require('./db-repair');
 const { unlinkLibraryFile, trashLibraryFile, buildDeleteSummary } = require('./delete-model-file');
 const scheduledBackup = require('./scheduled-backup');
@@ -201,6 +202,7 @@ const {
   withZipFileLock,
   isFragileZipError
 } = require('./zip-extract');
+const archiveFormats = require('./archive-formats');
 const os = require('os');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
@@ -232,6 +234,7 @@ const ADDITIONAL_FILE_TYPES_CATALOG = [
   { id: 'f3z', label: 'F3Z (.f3z)', extensions: ['.f3z'] },
   { id: 'gcode', label: 'G-code (.gcode)', extensions: ['.gcode'] },
   { id: 'igs', label: 'IGES (.igs/.iges)', extensions: ['.igs', '.iges'] },
+  { id: 'lyl', label: 'Layerling (.lyl)', extensions: ['.lyl'] },
   { id: 'lys', label: 'LYS/LYT (.lys/.lyt)', extensions: ['.lys', '.lyt'] },
   { id: 'obj', label: 'OBJ (.obj)', extensions: ['.obj'] },
   { id: 'ply', label: 'PLY (.ply)', extensions: ['.ply'] },
@@ -438,13 +441,41 @@ function isUncPath(path) {
 }
 
 // Check if running in Docker container
+let isDockerContainerCached = null;
 function isDockerContainer() {
-  // Check for Docker environment indicators
+  // Called on every file request; the markers cannot change while the process runs.
+  if (isDockerContainerCached !== null) return isDockerContainerCached;
   const hasDockerenv = fs.existsSync('/.dockerenv');
   const hasCgroup = fs.existsSync('/proc/self/cgroup');
   const cgroupContainsDocker = hasCgroup && fs.readFileSync('/proc/self/cgroup', 'utf8').includes('docker');
-  const result = hasDockerenv || cgroupContainsDocker;
-  return result;
+  isDockerContainerCached = hasDockerenv || cgroupContainsDocker;
+  return isDockerContainerCached;
+}
+
+// Move one library file into a folder and update its row. Refuses to overwrite an existing
+// file (rename silently replaces it) and copies across drives when rename reports EXDEV.
+async function moveLibraryFileToFolder(filePath, destinationFolder) {
+  if (String(filePath).includes('::')) throw new Error(`Cannot move zip entry: ${filePath}`);
+  if (!fs.existsSync(filePath)) throw new Error(`File does not exist: ${filePath}`);
+  const newDestination = path.join(destinationFolder, path.basename(filePath));
+  if (path.resolve(newDestination).toLowerCase() === path.resolve(filePath).toLowerCase()) {
+    return filePath;
+  }
+  if (fs.existsSync(newDestination)) {
+    throw new Error(`A file named "${path.basename(filePath)}" already exists in ${destinationFolder}`);
+  }
+  if (cachedPrepare('SELECT 1 FROM models WHERE filePath = ?').get(newDestination)) {
+    throw new Error(`The library already has a model at ${newDestination}`);
+  }
+  try {
+    await fs.promises.rename(filePath, newDestination);
+  } catch (error) {
+    if (!error || error.code !== 'EXDEV') throw error;
+    await fs.promises.copyFile(filePath, newDestination, fs.constants.COPYFILE_EXCL);
+    await fs.promises.unlink(filePath);
+  }
+  cachedPrepare('UPDATE models SET filePath = ? WHERE filePath = ?').run(newDestination, filePath);
+  return newDestination;
 }
 
 function validateUncPath(path, operation = 'operation') {
@@ -906,6 +937,8 @@ ${bridgeCode}
         '.stl': 'application/octet-stream',
         '.3mf': 'application/octet-stream',
         '.zip': 'application/zip',
+        '.rar': 'application/vnd.rar',
+        '.7z': 'application/x-7z-compressed',
         '.png': 'image/png',
         '.jpg': 'image/jpeg',
         '.jpeg': 'image/jpeg',
@@ -930,7 +963,8 @@ ${bridgeCode}
         '.igs': 'application/octet-stream',
         '.iges': 'application/octet-stream',
         '.lys': 'application/octet-stream',
-        '.lyt': 'application/octet-stream'
+        '.lyt': 'application/octet-stream',
+        '.lyl': 'application/octet-stream'
       };
       
       if (mimeTypes[ext]) {
@@ -940,7 +974,9 @@ ${bridgeCode}
       // Stream the file
       const fileStream = fs.createReadStream(filePath);
       fileStream.pipe(res);
-      
+      // pipe() does not close the source when the client disconnects; the open handle locks the file on Windows/SMB.
+      res.on('close', () => fileStream.destroy());
+
       fileStream.on('error', (error) => {
         console.error('Error serving file:', error);
         if (!res.headersSent) {
@@ -1032,6 +1068,8 @@ ${bridgeCode}
         '.stl': 'application/octet-stream',
         '.3mf': 'application/octet-stream',
         '.zip': 'application/zip',
+        '.rar': 'application/vnd.rar',
+        '.7z': 'application/x-7z-compressed',
         '.png': 'image/png',
         '.jpg': 'image/jpeg',
         '.jpeg': 'image/jpeg',
@@ -1056,7 +1094,8 @@ ${bridgeCode}
         '.igs': 'application/octet-stream',
         '.iges': 'application/octet-stream',
         '.lys': 'application/octet-stream',
-        '.lyt': 'application/octet-stream'
+        '.lyt': 'application/octet-stream',
+        '.lyl': 'application/octet-stream'
       };
       
       if (mimeTypes[ext]) {
@@ -1069,17 +1108,18 @@ ${bridgeCode}
       // Stream the file
       const fileStream = fs.createReadStream(actualFilePath);
       fileStream.pipe(res);
-      
+      res.on('close', () => fileStream.destroy());
+
       fileStream.on('error', (error) => {
         console.error('Error serving download:', error);
         if (!res.headersSent) {
           res.status(500).send('Error reading file');
         }
       });
-      
-      // Clean up temp file after streaming (for zip entries)
+
+      // Clean up temp file after streaming (for zip entries). 'close' also fires on error/abort, unlike 'end'.
       if (pathInfo.isZipEntry) {
-        fileStream.on('end', () => {
+        fileStream.on('close', () => {
           setTimeout(() => {
             cleanupExtractTempFile(actualFilePath).catch(() => {});
           }, 1000);
@@ -1962,6 +2002,15 @@ function normalizeMcpTagNames(raw) {
   return out;
 }
 
+// Tag names on one model (unordered).
+function getModelTagNames(modelId) {
+  return cachedPrepare(`
+    SELECT t.name FROM tags t
+    JOIN model_tags mt ON mt.tag_id = t.id
+    WHERE mt.model_id = ?
+  `).all(modelId).map((row) => row.name);
+}
+
 function getModelTagNamesForMcp(modelId) {
   return cachedPrepare(`
     SELECT t.name FROM tags t
@@ -2131,15 +2180,18 @@ function softRemoveModelsByFilePaths(filePaths) {
   if (!paths.length) return { removed, missing };
   softDelete.ensureSchema(db);
   const find = cachedPrepare('SELECT id, filePath, fileName FROM models WHERE filePath = ? AND deleted_at IS NULL');
-  for (const filePath of paths) {
-    const row = find.get(filePath);
-    if (!row) {
-      missing.push(filePath);
-      continue;
+  // One transaction for the batch instead of two autocommits per model.
+  db.transaction(() => {
+    for (const filePath of paths) {
+      const row = find.get(filePath);
+      if (!row) {
+        missing.push(filePath);
+        continue;
+      }
+      softDelete.softRemoveFromLibrary(db, row.id);
+      removed.push({ id: row.id, filePath: row.filePath, fileName: row.fileName });
     }
-    softDelete.softRemoveFromLibrary(db, row.id);
-    removed.push({ id: row.id, filePath: row.filePath, fileName: row.fileName });
-  }
+  })();
   return { removed, missing };
 }
 
@@ -2430,23 +2482,9 @@ function getMcpToolContext() {
     pull3mfMetadata: async (args) => {
       let filePaths = resolveMcpFilePaths(args);
       if (!filePaths.length) throw new Error('Provide filePaths, filePath, or id');
-      const threeMFFiles = filePaths.filter((fp) => {
-        const target = fp.includes('::') ? (fp.split('::')[1] || '') : fp;
-        return path.extname(target).toLowerCase() === '.3mf';
-      });
+      const threeMFFiles = filePaths.filter(is3MFLibraryPath);
       if (!threeMFFiles.length) throw new Error('No 3MF files provided');
-      const modelsWithData = [];
-      for (const filePath of threeMFFiles) {
-        const model = getModelByFilePath(filePath, { includeThumbnail: false });
-        if (!model) continue;
-        const hasData = (model.designer && String(model.designer).trim()) ||
-          (model.parentModel && String(model.parentModel).trim()) ||
-          (model.notes && String(model.notes).trim()) ||
-          (model.license && String(model.license).trim());
-        if (hasData) {
-          modelsWithData.push({ filePath, fileName: model.fileName, designer: model.designer, parentModel: model.parentModel, license: model.license });
-        }
-      }
+      const modelsWithData = findModelsWith3MFMetadata(threeMFFiles);
       if (modelsWithData.length && !args.overwrite) {
         return {
           success: false,
@@ -2455,41 +2493,7 @@ function getMcpToolContext() {
           modelsWithData
         };
       }
-      const results = [];
-      let successCount = 0;
-      let errorCount = 0;
-      let noMetadataCount = 0;
-      for (const filePath of threeMFFiles) {
-        try {
-          const metadata = await extract3MFMetadata(filePath);
-          const filteredMetadata = filter3MFMetadataBySettings(metadata);
-          if (filteredMetadata && (filteredMetadata.designer || filteredMetadata.parentModel || filteredMetadata.notes || filteredMetadata.license)) {
-            const existingModel = getModelByFilePath(filePath, { includeThumbnail: false });
-            if (!existingModel) {
-              results.push({ filePath, success: false, error: 'Model not in library' });
-              errorCount += 1;
-              continue;
-            }
-            cachedPrepare(`
-              UPDATE models SET designer = ?, parentModel = ?, notes = ?, license = ? WHERE filePath = ?
-            `).run(
-              filteredMetadata.designer || null,
-              filteredMetadata.parentModel || null,
-              filteredMetadata.notes || null,
-              filteredMetadata.license || null,
-              filePath
-            );
-            results.push({ filePath, success: true, action: 'updated' });
-            successCount += 1;
-          } else {
-            results.push({ filePath, success: false, error: 'No metadata found in 3MF file' });
-            noMetadataCount += 1;
-          }
-        } catch (error) {
-          results.push({ filePath, success: false, error: error.message });
-          errorCount += 1;
-        }
-      }
+      const { results, successCount, errorCount, noMetadataCount } = await apply3MFMetadataToLibrary(threeMFFiles, { createMissing: false });
       return { success: true, processed: threeMFFiles.length, successCount, errorCount, noMetadataCount, results };
     },
     generateTags: async (args) => {
@@ -2616,12 +2620,8 @@ function getMcpToolContext() {
       if (!filePaths.length) throw new Error('filePaths is required');
       const moved = [];
       for (const filePath of filePaths) {
-        if (String(filePath).includes('::')) throw new Error(`Cannot move zip entry: ${filePath}`);
         validateUncPath(filePath, 'move-files');
-        if (!fs.existsSync(filePath)) throw new Error(`File does not exist: ${filePath}`);
-        const newDestination = path.join(destinationFolder, path.basename(filePath));
-        await fs.promises.rename(filePath, newDestination);
-        cachedPrepare('UPDATE models SET filePath = ? WHERE filePath = ?').run(newDestination, filePath);
+        const newDestination = await moveLibraryFileToFolder(filePath, destinationFolder);
         moved.push({ from: filePath, to: newDestination });
       }
       if (isServerMode && global.broadcastEvent) global.broadcastEvent('refresh-grid');
@@ -3645,7 +3645,12 @@ function initializeDatabase() {
       cachedPrepare('CREATE INDEX IF NOT EXISTS idx_models_parentmodel ON models(parentModel)').run();
       cachedPrepare('CREATE INDEX IF NOT EXISTS idx_models_printed ON models(printed)').run();
       cachedPrepare('CREATE INDEX IF NOT EXISTS idx_models_hash ON models(hash)').run();
-      cachedPrepare('CREATE INDEX IF NOT EXISTS idx_models_thumbnail ON models(thumbnail)').run();
+      // A plain index on models(thumbnail) stores a second copy of every thumbnail data URL
+      // (about half the database file) and slows every thumbnail write. The only lookups that
+      // need one are "which models are missing a thumbnail", so index just those rows. The WHERE
+      // clause must stay identical to the one in the missing-thumbnail queries for SQLite to use it.
+      cachedPrepare('DROP INDEX IF EXISTS idx_models_thumbnail').run();
+      cachedPrepare(`CREATE INDEX IF NOT EXISTS idx_models_missing_thumbnail ON models(id) WHERE thumbnail IS NULL OR thumbnail = '' OR thumbnail = '3d.png'`).run();
       
       // Composite indexes for common query patterns
       cachedPrepare('CREATE INDEX IF NOT EXISTS idx_models_designer_filename ON models(designer, fileName)').run();
@@ -4014,6 +4019,13 @@ function initializeDefaultSettings() {
       ).run();
     } catch (_) { /* settings table may be empty on first create below */ }
 
+    // A brand-new install has no ClientId yet (it is created once, below). Only new installs get
+    // Low Contrast as their theme; existing users with no saved theme keep the Modern Cyan fallback.
+    let isFirstRun = false;
+    try {
+      isFirstRun = !cachedPrepare("SELECT 1 FROM settings WHERE key = 'ClientId'").get();
+    } catch (_) { isFirstRun = false; }
+
     // Define default settings
     const defaultSettings = [
       { key: 'tosAcceptedDate', value: null },
@@ -4060,6 +4072,9 @@ function initializeDefaultSettings() {
       { key: 'tlsUseStaging', value: '0' },
       { key: 'tlsRedirectHttp', value: '0' },
     ];
+    if (isFirstRun) {
+      defaultSettings.push({ key: 'uiTheme', value: 'low-contrast' });
+    }
     
     // Insert default settings if they don't exist
     const insertStmt = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
@@ -4131,279 +4146,8 @@ async function createWindow() {
     }
   );
 
-  const template = [
-    {
-      label: 'File',
-      submenu: [
-        {
-          label: 'Reload',
-          click: () => mainWindow.webContents.reload()
-        },
-        { type: 'separator' },
-        { role: 'quit' }
-      ]
-    },
-    {
-      label: 'Edit',
-      submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
-        { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'pasteAndMatchStyle' },
-        { role: 'delete' },
-        { role: 'selectAll' }
-      ]
-    },
-    {
-      label: 'Settings',
-      submenu: [
-        {
-          label: 'AI Config',
-          click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('open-ai-config');
-            }
-          }
-        },
-        {
-          label: 'File Type',
-          click: () => mainWindow.webContents.send('open-file-type-settings')
-        },
-        {
-          label: 'Performance',
-          click: () => mainWindow.webContents.send('open-performance-settings')
-        },
-        {
-          label: 'Slicer Path',
-          click: () => mainWindow.webContents.send('open-slicer-settings')
-        },
-        {
-          label: 'STL Home',
-          click: () => mainWindow.webContents.send('open-stl-home')
-        },
-        {
-          label: 'Theme',
-          click: () => mainWindow.webContents.send('open-theme-settings')
-        }
-      ]
-    },
-    {
-      label: 'Tools',
-      submenu: [
-        {
-          label: 'Print Roulette',
-          click: () => mainWindow.webContents.send('start-print-roulette')
-        },
-        {
-          label: 'De-Dup',
-          click: () => {
-            mainWindow.webContents.send('open-dedup');
-          }
-        },
-        {
-          label: 'Organize Library',
-          click: () => {
-            mainWindow.webContents.send('open-organize-library');
-          }
-        },
-        ...(isServerMode ? [] : [{
-          label: 'Browser Extension',
-          click: () => mainWindow.webContents.send('open-browser-extension-settings')
-        }]),
-        {
-          label: 'MCP Server',
-          submenu: [
-            {
-              label: 'Settings',
-              click: () => {
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                  mainWindow.webContents.send('open-mcp-server-settings');
-                }
-              }
-            },
-            {
-              label: 'HTTPS / SSL',
-              click: () => {
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                  mainWindow.webContents.send('open-https-settings');
-                }
-              }
-            }
-          ]
-        },
-        { type: 'separator' },
-        {
-          label: 'Filament Manager',
-          click: () => mainWindow.webContents.send('open-filament-manager')
-        },
-        {
-          label: 'Printer Manager',
-          click: () => mainWindow.webContents.send('open-printer-management')
-        },
-        {
-          label: 'Parts Manager',
-          click: () => mainWindow.webContents.send('open-parts-stock')
-        },
-        {
-          label: 'Tag Manager',
-          click: () => mainWindow.webContents.send('open-tag-manager')
-        },
-        {
-          label: 'Collections',
-          click: () => mainWindow.webContents.send('open-collections')
-        },
-        {
-          label: 'Print Queue',
-          click: () => mainWindow.webContents.send('open-print-queue')
-        },
-        {
-          label: 'Recently Removed',
-          click: () => mainWindow.webContents.send('open-recently-removed')
-        },
-        {
-          label: 'Jobs Manager',
-          click: () => mainWindow.webContents.send('open-jobs-manager')
-        },
-        {
-          label: 'Metadata Manager',
-          click: () => mainWindow.webContents.send('open-metadata-editor')
-        },
-        { type: 'separator' },
-        {
-          label: 'Clear New Flag',
-          click: () => {
-            if (isServerMode && global.broadcastEvent) {
-              global.broadcastEvent('clear-new-flags');
-            } else {
-              mainWindow.webContents.send('clear-new-flags');
-            }
-          }
-        },
-        {
-          label: 'Regenerate Thumbnails',
-          click: () => {
-            if (isServerMode && global.broadcastEvent) {
-              global.broadcastEvent('regenerate-thumbnails');
-            } else {
-              mainWindow.webContents.send('regenerate-thumbnails');
-            }
-          }
-        },
-        {
-          label: 'Generate Missing Thumbnails',
-          click: () => {
-            if (isServerMode && global.broadcastEvent) {
-              global.broadcastEvent('generate-missing-thumbnails');
-            } else {
-              mainWindow.webContents.send('generate-missing-thumbnails');
-            }
-          }
-        },
-        {
-          label: 'Purge Models',
-          click: () => mainWindow.webContents.send('open-purge-models')
-        },
-        { type: 'separator' },
-        {
-          label: 'Backup/Restore',
-          click: () => mainWindow.webContents.send('open-backup-restore')
-        }
-      ]
-    },
-    {
-      label: 'Help',
-      submenu: [
-        {
-          label: 'Quick Start Guide',
-          click: () => {
-            mainWindow.webContents.send('open-guide');
-          }
-        },
-        {
-          label: 'Keyboard Shortcuts',
-          click: () => {
-            mainWindow.webContents.send('open-keyboard-shortcuts');
-          }
-        },
-        {
-          label: 'FAQ',
-          click: async () => {
-            await shell.openExternal('https://printventory.com/faq.html');
-          }
-        },
-        {
-          label: 'About',
-          click: async () => {
-            // Send event to renderer to open the about dialog
-            mainWindow.webContents.send('open-about');
-            
-            // Log for debugging
-            console.log('About menu item clicked');
-          }
-        },
-        { type: 'separator' },
-        {
-          label: 'Discord',
-          click: async () => {
-            await shell.openExternal('https://discord.gg/JXcZHT77ua');
-          }
-        },
-        {
-          label: 'Patreon',
-          click: async () => {
-            await shell.openExternal('https://patreon.com/Printventory');
-          }
-        },
-        {
-          label: 'Support Printventory',
-          click: async () => {
-            await shell.openExternal('https://printventory.com/support.html');
-          }
-        },
-        {
-          label: 'GitHub',
-          click: async () => {
-            await shell.openExternal('https://github.com/TechJeeper/Printventory');
-          }
-        },
-        { type: 'separator' },
-        {
-          label: 'Library Stats',
-          click: () => {
-            mainWindow.webContents.send('open-stats');
-          }
-        },
-        ...(isServerMode ? [{
-          label: 'System Report',
-          click: () => {
-            mainWindow.webContents.send('open-system-report');
-          }
-        }] : []),
-        {
-          label: 'Server Mode Info',
-          click: async () => {
-            await shell.openExternal('https://github.com/TechJeeper/Printventory?tab=readme-ov-file#server-mode');
-          }
-        },
-        {
-          label: 'Send Logs',
-          click: () => {
-            sendSupportLogsFromMenu();
-          }
-        },
-        {
-          label: 'Debug Console',
-          click: () => mainWindow.webContents.openDevTools()
-        }
-      ]
-    }
-  ];
-
-  const menu = Menu.buildFromTemplate(template);
-  Menu.setApplicationMenu(menu);
+  // Same template as the menu built after startup; one definition so the two cannot drift.
+  createApplicationMenu();
 
   // Register before loadURL — localhost static server can finish before await returns,
   // so attaching ready-to-show after loadURL misses the event and the window stays hidden.
@@ -4462,13 +4206,18 @@ async function createWindow() {
     showMainWindowWhenReady();
   }
 
-  // Set up keep-alive ping
-  setInterval(() => {
+  // Set up keep-alive ping. One timer: macOS 'activate' calls createWindow again after the window closes.
+  if (mainWindowPingTimer) clearInterval(mainWindowPingTimer);
+  mainWindowPingTimer = setInterval(() => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('ping');
     }
   }, PING_INTERVAL);
 }
+
+let mainWindowPingTimer = null;
+// Context menu Copy Tags / Paste Tags: { names: string[], sourceName: string } or null.
+let copiedModelTags = null;
 
 function createApplicationMenu() {
   const template = [
@@ -4502,7 +4251,11 @@ function createApplicationMenu() {
       submenu: [
         {
           label: 'AI Config',
-          click: () => mainWindow.webContents.send('open-ai-config')
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('open-ai-config');
+            }
+          }
         },
         {
           label: 'File Type',
@@ -4902,8 +4655,10 @@ function normalizePath(filepath) {
 
 // Match library paths against a scanned directory prefix. Stored paths often use '\' on Windows while
 // scan roots are normalized with forward slashes; naive LIKE would fail to pair them.
+// The trailing '/' keeps C:\Prints from also matching sibling folders such as C:\Prints-old.
 function directoryScanPrefixSqlParam(scanDirectoryPath) {
-  return normalizePath(scanDirectoryPath).replace(/\/$/, '').toLowerCase() + '%';
+  const base = normalizePath(String(scanDirectoryPath || '')).replace(/\/+$/, '').toLowerCase();
+  return base.endsWith('::') ? base + '%' : base + '/%';
 }
 
 // Apply path-based metadata for STL Home scan: segments from root (From Root) or from model up (From Model).
@@ -4930,6 +4685,8 @@ function applyPathMetadataFromSegments(scanRootPath, filePaths) {
   const updateModel = db.prepare('UPDATE models SET designer = ?, parentModel = ? WHERE id = ?');
   const normalizedRoot = normalizePath(scanRootPath).replace(/\/$/, '');
   const rootSegment = normalizedRoot.split('/').filter(Boolean).pop() || '';
+  // One transaction: a large STL Home scan otherwise commits (and fsyncs) once per file.
+  db.transaction(() => {
   for (const filePath of filePaths) {
     let relativeDir;
     if (filePath.includes('::')) {
@@ -4955,27 +4712,17 @@ function applyPathMetadataFromSegments(scanRootPath, filePaths) {
       updateModel.run(newDesigner || null, newParentModel || null, model.id);
     }
   }
+  })();
 }
 
-// Helper function to check if a zip entry exists
-async function checkZipEntryExists(zipPath, entryPath) {
+// Entry list of one archive (zip, rar or 7z), or null when it is missing or unreadable (both count as a missing entry).
+async function readZipEntriesOrNull(zipPath) {
   try {
-    if (!fs.existsSync(zipPath)) {
-      return false;
-    }
-    return await withZipFileLock(zipPath, async () => {
-      const StreamZip = require('node-stream-zip');
-      const zip = new StreamZip.async({ file: zipPath });
-      try {
-        const entries = await zip.entries();
-        return findZipEntry(entries, entryPath) != null;
-      } finally {
-        await zip.close();
-      }
-    });
+    if (!fs.existsSync(zipPath)) return null;
+    return await withZipFileLock(zipPath, () => archiveFormats.listArchiveEntries(zipPath));
   } catch (error) {
-    console.error(`Error checking zip entry existence for ${zipPath}::${entryPath}:`, error);
-    return false;
+    console.error(`Error reading zip entries for ${zipPath}:`, error);
+    return null;
   }
 }
 
@@ -5004,7 +4751,12 @@ async function removeNonExistentFiles(scanDirectoryPath, window = null, excludeD
     // This prevents overwhelming the file system, especially in Docker/network share scenarios
     // Sequential checks were causing massive slowdowns (10-100ms per file in Docker)
     const MAX_CONCURRENT_CHECKS = 20; // Limit concurrent file system operations
-    const checkPromises = [];
+    // Read each archive's central directory once per pass, not once per library entry inside it.
+    const zipEntriesByArchive = new Map();
+    const zipEntriesFor = (zipPath) => {
+      if (!zipEntriesByArchive.has(zipPath)) zipEntriesByArchive.set(zipPath, readZipEntriesOrNull(zipPath));
+      return zipEntriesByArchive.get(zipPath);
+    };
     
     for (let i = 0; i < modelsInDirectory.length; i += MAX_CONCURRENT_CHECKS) {
       const batch = modelsInDirectory.slice(i, i + MAX_CONCURRENT_CHECKS);
@@ -5024,7 +4776,8 @@ async function removeNonExistentFiles(scanDirectoryPath, window = null, excludeD
         if (pathInfo.isZipEntry) {
           // For zip entries, check if the zip file exists and the entry exists within it
           try {
-            fileExists = await checkZipEntryExists(pathInfo.zipPath, pathInfo.entryPath);
+            const entries = await zipEntriesFor(pathInfo.zipPath);
+            fileExists = !!entries && findZipEntry(entries, pathInfo.entryPath) != null;
           } catch (error) {
             console.error(`Error checking zip entry ${model.filePath}:`, error);
             fileExists = false;
@@ -5344,6 +5097,9 @@ async function scanDirectoryHandler(event, directoryPath, options = {}) {
       let ingestChain = Promise.resolve();
       const enqueueIngest = (task) => {
         ingestChain = ingestChain.then(task);
+        // The 'done' handler awaits the chain and reports a failure; this only stops an unhandled
+        // rejection when a batch fails before then (or the worker exits without sending 'done').
+        ingestChain.catch(() => {});
         return ingestChain;
       };
 
@@ -7158,8 +6914,8 @@ ipcMain.handle('index-sliced-files', async (event, modelId, modelPath) =>
 ipcMain.handle('parse-sliced-file', async (event, filePath) => {
   const fp = String(filePath || '');
   if (!/\.gcode$/i.test(fp)) return { ok: false, reason: 'Only .gcode headers are parsed' };
-  const text = fs.readFileSync(fp, 'utf8');
-  return { ok: true, meta: gcodeIndex.parseGcodeHeader(text) };
+  // The header parser only looks at the first 64 KB; don't load a whole G-code file on the main thread.
+  return { ok: true, meta: gcodeIndex.parseGcodeHeader(gcodeIndex.readGcodeHead(fp)) };
 });
 ipcMain.handle('attach-gcode-to-model', async (event, payload = {}) => {
   const modelIdRaw = payload.modelId ?? payload.model_id;
@@ -8321,27 +8077,12 @@ ipcMain.handle('backup-database', async () => {
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const backupPath = path.join(dbDir, `printventory-backup-${timestamp}.db`);
 
-      if (db.open) {
-        db.close();
-      }
-
-      await fs.promises.copyFile(dbPath, backupPath);
-
-      db = new Database(dbPath, { 
-        verbose: DEBUG ? console.log : null 
-      });
+      // Online backup: closing and reopening db here broke statements held by running scans/jobs.
+      await db.backup(backupPath);
 
       return { success: true, filePath: backupPath };
     } catch (error) {
       console.error('Backup error:', error);
-      try {
-        const dbPath = getDatabasePath();
-        db = new Database(dbPath, { 
-          verbose: DEBUG ? console.log : null 
-        });
-      } catch (reopenError) {
-        console.error('Error reopening database:', reopenError);
-      }
       return { success: false, message: error.message };
     }
   }
@@ -8356,32 +8097,16 @@ ipcMain.handle('backup-database', async () => {
 
   if (!result.canceled && result.filePath) {
     try {
-      // Get the current database path
-      const dbPath = getDatabasePath();
-
-      // Close the current database connection
-      db.close();
-
-      // Copy the database file
-      await fs.promises.copyFile(dbPath, result.filePath);
-
-      // Reopen the database
-      db = new Database(dbPath, { 
-        verbose: DEBUG ? console.log : null 
-      });
-
+      if (path.resolve(result.filePath) === path.resolve(getDatabasePath())) {
+        throw new Error('Choose a different file than the live database');
+      }
+      // Online backup keeps the live connection (and statements held by running jobs) open.
+      // The save dialog already confirmed the overwrite; a non-SQLite file there would make backup fail.
+      await fs.promises.rm(result.filePath, { force: true });
+      await db.backup(result.filePath);
       return true;
     } catch (error) {
       console.error('Backup error:', error);
-      // Make sure we reopen the database even if there's an error
-      try {
-        const dbPath = getDatabasePath();
-        db = new Database(dbPath, { 
-          verbose: DEBUG ? console.log : null 
-        });
-      } catch (reopenError) {
-        console.error('Error reopening database:', reopenError);
-      }
       throw error;
     }
   }
@@ -8759,6 +8484,15 @@ ipcMain.handle('import-library', async (event, payload = null) => {
 
     let importedCount = 0;
     let updatedCount = 0;
+    let printEventCount = 0;
+
+    // Printers (with maintenance), parts and slicers first, so print events can link to them.
+    let catalog = { printers: 0, maintenanceLogs: 0, maintenanceReminders: 0, parts: 0, slicers: 0 };
+    try {
+      catalog = libraryImport.importLibraryCatalog(db, importData);
+    } catch (catalogError) {
+      console.error('Error importing printers / parts / slicers:', catalogError);
+    }
 
     for (let i = 0; i < importData.models.length; i++) {
       const modelData = importData.models[i];
@@ -8789,8 +8523,26 @@ ipcMain.handle('import-library', async (event, payload = null) => {
           parentModel: modelData.parentModel || null,
           license: modelData.license || null,
           tags: modelData.tags || [],
+          // Export writes these; dropping them lost ratings/favorites/print status on import.
+          // Absent (older exports) -> undefined -> saveModel keeps the current value.
+          ...(modelData.rating !== undefined ? { rating: modelData.rating } : {}),
+          ...(modelData.favorite !== undefined ? { favorite: modelData.favorite } : {}),
+          ...(modelData.print_status ? { printStatus: modelData.print_status } : {}),
           ...(filamentIds !== undefined ? { filaments: filamentIds } : {})
         });
+
+        if (Array.isArray(modelData.printEvents) && modelData.printEvents.length) {
+          const saved = cachedPrepare('SELECT id FROM models WHERE filePath = ?').get(modelData.filePath);
+          if (saved) {
+            try {
+              printEventCount += libraryImport.importModelPrintEvents(db, saved.id, modelData.printEvents, {
+                upsertFilament: upsertImportedFilament
+              });
+            } catch (eventError) {
+              console.error(`Error importing print history for ${modelData.filePath}:`, eventError);
+            }
+          }
+        }
 
         if (existingModel) {
           updatedCount++;
@@ -8825,7 +8577,13 @@ ipcMain.handle('import-library', async (event, payload = null) => {
       mainWindow.webContents.send('refresh-grid');
     }
 
-    return { success: true, imported: importedCount, updated: updatedCount };
+    return {
+      success: true,
+      imported: importedCount,
+      updated: updatedCount,
+      printEvents: printEventCount,
+      ...catalog
+    };
   };
 
   if (isServerMode && payload && payload.json) {
@@ -9028,22 +8786,20 @@ ipcMain.handle('delete-files', async (event, filePaths, options) => {
 
 // Update the fetch-thangs-page handler
 ipcMain.handle('fetch-thangs-page', async (event, url) => {
+  let browser = null;
   try {
     if (!fetch) {
       throw new Error('Fetch not initialized');
     }
     console.log('Fetching Thangs page:', url);
     
-    const browser = await puppeteer.launch({
+    // Closed in finally: a goto timeout or evaluate error otherwise left a headless Chromium running.
+    browser = await puppeteer.launch({
       headless: 'new'  // Use new headless mode
     });
     
     const page = await browser.newPage();
     await page.goto(url, { waitUntil: 'networkidle0' });
-
-    // Get and log the full HTML source
-    const htmlContent = await page.content();
-    console.log('Page HTML:', htmlContent);
 
     // Extract the data
     const data = await page.evaluate(() => {
@@ -9082,13 +8838,16 @@ ipcMain.handle('fetch-thangs-page', async (event, url) => {
       };
     });
 
-    await browser.close();
     console.log('Scraped data:', data);
     
     return data;
   } catch (error) {
     console.error('Error fetching Thangs page:', error);
     throw error;
+  } finally {
+    if (browser) {
+      try { await browser.close(); } catch (_) { /* already gone */ }
+    }
   }
 });
 
@@ -9672,7 +9431,7 @@ function isPreviewableModelFile(filePath) {
   const ext = getPreviewableExtension(filePath);
   return ext === '.stl' || ext === '.3mf' || ext === '.obj' || ext === '.ply'
     || ext === '.step' || ext === '.stp' || ext === '.lys' || ext === '.igs' || ext === '.iges'
-    || ext === '.f3d' || ext === '.chitubox' || ext === '.voxl';
+    || ext === '.f3d' || ext === '.chitubox' || ext === '.voxl' || ext === '.lyl';
 }
 
 function sendPreviewBundleEvent(event, payload) {
@@ -9982,7 +9741,10 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
         }
       },
       {
-        label: 'Extract Zip Archive',
+        // "Extract Zip Archive" / "Extract RAR Archive" / "Extract 7Z Archive"
+        label: archiveFormats.isZipArchivePath(pathInfo.zipPath)
+          ? 'Extract Zip Archive'
+          : `Extract ${archiveFormats.archiveExtension(pathInfo.zipPath).slice(1).toUpperCase()} Archive`,
         click: async () => {
           try {
             const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
@@ -9991,12 +9753,13 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
             });
             
             if (!result.canceled && result.filePaths.length > 0) {
-              const destPath = await extractModelFromZip(pathInfo.zipPath, pathInfo.entryPath, result.filePaths[0]);
+              const summary = await extractWholeZipArchive(pathInfo.zipPath, result.filePaths[0]);
+              const skippedNote = summary.skipped ? ` (${summary.skipped} already existed and were left unchanged)` : '';
               dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
                 type: 'info',
                 title: 'Extraction Complete',
                 message: 'Archive extracted successfully',
-                detail: `Extracted to: ${destPath}`
+                detail: `Extracted ${summary.extracted} file(s)${skippedNote} to: ${summary.folder}`
               });
             }
           } catch (error) {
@@ -10134,6 +9897,58 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
     menuItems.push(slicerSubmenu);
   }
 
+  // Copy Tags from one model; Paste Tags onto any selection (add to, or replace, their tags).
+  if (filePaths.length === 1) {
+    const sourceTags = getTagNamesForPath(db, filePaths[0]);
+    menuItems.push({
+      label: sourceTags.length ? `Copy Tags (${sourceTags.length})` : 'Copy Tags',
+      enabled: sourceTags.length > 0,
+      click: () => {
+        const sourceName = filePaths[0].includes('::')
+          ? path.basename(filePaths[0].split('::').pop())
+          : path.basename(filePaths[0]);
+        copiedModelTags = { names: getTagNamesForPath(db, filePaths[0]), sourceName };
+      }
+    });
+  }
+  if (copiedModelTags && copiedModelTags.names.length) {
+    const copied = copiedModelTags;
+    const targetLabel = filePaths.length === 1 ? 'this model' : `${filePaths.length} models`;
+    const pasteTags = async (mode) => {
+      const win = getWindowFromEvent(event);
+      try {
+        const result = pasteTagsToModels(db, filePaths, copied.names, mode);
+        if (isServerMode && global.broadcastEvent) {
+          global.broadcastEvent('refresh-grid');
+        } else if (event.sender && event.sender.send) {
+          event.sender.send('refresh-grid');
+        }
+        console.log(`[Paste Tags] ${mode}: ${result.tagsAdded} added, ${result.tagsRemoved} removed on ${result.updated} model(s).`);
+      } catch (error) {
+        console.error('Error pasting tags:', error);
+        if (win && !win.isDestroyed() && !isServerMode) {
+          await dialog.showMessageBox(win, {
+            type: 'error',
+            title: 'Paste Tags',
+            message: 'Could not paste tags',
+            detail: error.message
+          });
+        }
+      }
+    };
+    const preview = copied.names.length > 6
+      ? `${copied.names.slice(0, 6).join(', ')}, +${copied.names.length - 6} more`
+      : copied.names.join(', ');
+    menuItems.push({
+      label: `Paste Tags from "${copied.sourceName}"`,
+      submenu: [
+        { label: preview, enabled: false },
+        { label: `Add to ${targetLabel}`, click: () => pasteTags('add') },
+        { label: `Replace tags on ${targetLabel}`, click: () => pasteTags('replace') }
+      ]
+    });
+  }
+
   menuItems.push({
     label: 'Tag from Folder',
     click: async () => {
@@ -10208,12 +10023,20 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
         console.log('[Generate Tags] Click handler called, filePaths:', filePaths);
         // Use clickEvent.sender if available (server mode), otherwise use captured sender (desktop mode)
         const eventSender = (clickEvent && clickEvent.sender) ? clickEvent.sender : sender;
-        console.log('[Generate Tags] Event sender:', { 
-          hasClickEventSender: !!(clickEvent && clickEvent.sender),
-          hasCapturedSender: !!sender,
-          usingSender: !!eventSender,
-          hasSend: !!(eventSender && eventSender.send)
-        });
+        // Server mode broadcasts to the WebSocket clients; desktop sends to the window that opened the menu.
+        const sendToRenderer = (channel, ...args) => {
+          if (isServerMode && global.broadcastEvent) {
+            global.broadcastEvent(channel, ...args);
+          } else if (eventSender && eventSender.send) {
+            try {
+              eventSender.send(channel, ...args);
+            } catch (sendError) {
+              console.error(`[Generate Tags] Error sending ${channel} event:`, sendError);
+            }
+          } else {
+            console.error(`[Generate Tags] No valid way to send ${channel} event`);
+          }
+        };
         try {
           const aitagging = require('./aitagging');
           const settings = getSettings();
@@ -10252,44 +10075,12 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
           // Start tag generation - show review dialog immediately for both single and multiple files
           if (filesToProcess.length > 1) {
             // Send all file paths so the dialog can show all models immediately
-            console.log('[Generate Tags] Sending start-batch-tag-generation event, count:', filesToProcess.length, 'isServerMode:', isServerMode);
-            if (isServerMode && global.broadcastEvent) {
-              // In server mode, use broadcastEvent to send to all WebSocket clients
-              console.log('[Generate Tags] Broadcasting start-batch-tag-generation via WebSocket');
-              global.broadcastEvent('start-batch-tag-generation', filesToProcess.length, filesToProcess);
-            } else if (eventSender && eventSender.send) {
-              // Normal mode - use captured sender or clickEvent sender
-              console.log('[Generate Tags] Sending start-batch-tag-generation via eventSender.send');
-              console.log('[Generate Tags] eventSender details:', {
-                hasSend: typeof eventSender.send === 'function',
-                isDestroyed: eventSender.isDestroyed ? eventSender.isDestroyed() : 'N/A'
-              });
-              try {
-                eventSender.send('start-batch-tag-generation', filesToProcess.length, filesToProcess);
-                console.log('[Generate Tags] Successfully sent start-batch-tag-generation event');
-              } catch (sendError) {
-                console.error('[Generate Tags] Error sending start-batch-tag-generation event:', sendError);
-              }
-            } else {
-              console.error('[Generate Tags] No valid way to send start-batch-tag-generation event', {
-                hasClickEvent: !!clickEvent,
-                hasClickEventSender: !!(clickEvent && clickEvent.sender),
-                hasCapturedSender: !!sender,
-                hasEventSender: !!eventSender,
-                hasSend: !!(eventSender && eventSender.send)
-              });
-            }
+            sendToRenderer('start-batch-tag-generation', filesToProcess.length, filesToProcess);
           } else if (filesToProcess.length === 1) {
             // For single file, also open dialog immediately with "Generating..." status
             const singleModel = getModelByFilePath(filesToProcess[0], { includeThumbnail: true });
             if (singleModel) {
-              const modelTagRows = cachedPrepare(`
-                SELECT t.name 
-                FROM tags t
-                JOIN model_tags mt ON mt.tag_id = t.id
-                WHERE mt.model_id = ?
-              `).all(singleModel.id);
-              const modelTags = modelTagRows.map(row => row.name);
+              const modelTags = getModelTagNames(singleModel.id);
               
               const modelData = {
                 filePath: filesToProcess[0],
@@ -10298,33 +10089,7 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
                 existingTags: modelTags
               };
               
-              console.log('[Generate Tags] Sending start-single-tag-generation event, isServerMode:', isServerMode);
-              if (isServerMode && global.broadcastEvent) {
-                // In server mode, use broadcastEvent to send to all WebSocket clients
-                console.log('[Generate Tags] Broadcasting start-single-tag-generation via WebSocket');
-                global.broadcastEvent('start-single-tag-generation', filesToProcess[0], modelData);
-              } else if (eventSender && eventSender.send) {
-                // Normal mode - use captured sender or clickEvent sender
-                console.log('[Generate Tags] Sending start-single-tag-generation via eventSender.send');
-                console.log('[Generate Tags] eventSender details:', {
-                  hasSend: typeof eventSender.send === 'function',
-                  isDestroyed: eventSender.isDestroyed ? eventSender.isDestroyed() : 'N/A'
-                });
-                try {
-                  eventSender.send('start-single-tag-generation', filesToProcess[0], modelData);
-                  console.log('[Generate Tags] Successfully sent start-single-tag-generation event');
-                } catch (sendError) {
-                  console.error('[Generate Tags] Error sending start-single-tag-generation event:', sendError);
-                }
-              } else {
-                console.error('[Generate Tags] No valid way to send start-single-tag-generation event', {
-                  hasClickEvent: !!clickEvent,
-                  hasClickEventSender: !!(clickEvent && clickEvent.sender),
-                  hasCapturedSender: !!sender,
-                  hasEventSender: !!eventSender,
-                  hasSend: !!(eventSender && eventSender.send)
-                });
-              }
+              sendToRenderer('start-single-tag-generation', filesToProcess[0], modelData);
             } else {
               console.log('Model not found in database for single file generation');
             }
@@ -10344,11 +10109,7 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
           const processFile = async (filePath, index) => {
             if (rateLimitStopped) {
               completed++;
-              if (isServerMode && global.broadcastEvent) {
-                global.broadcastEvent('tags-generated', filePath, [], rateLimitSkipMessage);
-              } else if (eventSender && eventSender.send) {
-                eventSender.send('tags-generated', filePath, [], rateLimitSkipMessage);
-              }
+              sendToRenderer('tags-generated', filePath, [], rateLimitSkipMessage);
               return;
             }
             try {
@@ -10359,34 +10120,19 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
                 console.log(`Model not found in database: ${filePath}, skipping`);
                 completed++;
                       // Send empty tags for skipped models so they appear in the review dialog
-                      if (isServerMode && global.broadcastEvent) {
-                        global.broadcastEvent('tags-generated', filePath, [], null);
-                      } else if (eventSender && eventSender.send) {
-                        eventSender.send('tags-generated', filePath, [], null);
-                      }
+                      sendToRenderer('tags-generated', filePath, [], null);
                 return;
               }
               
               // Get the model tags from the database
-              const modelTagRows = cachedPrepare(`
-                SELECT t.name 
-                FROM tags t
-                JOIN model_tags mt ON mt.tag_id = t.id
-                WHERE mt.model_id = ?
-              `).all(model.id);
-              
-              const modelTags = modelTagRows.map(row => row.name);
+              const modelTags = getModelTagNames(model.id);
               
               // Check if model already has the "AI Tagged" tag (unless retagging is allowed)
               if (!settings.aiTagAllowRetagging && modelTags.includes("AI Tagged")) {
                 console.log(`Model ${filePath} already has AI Tagged tag, skipping generation`);
               completed++;
               // Send empty tags for already-tagged models so they appear in the review dialog
-              if (isServerMode && global.broadcastEvent) {
-                global.broadcastEvent('tags-generated', filePath, [], null);
-              } else if (eventSender && eventSender.send) {
-                eventSender.send('tags-generated', filePath, [], null);
-              }
+              sendToRenderer('tags-generated', filePath, [], null);
               return;
               }
               
@@ -10409,7 +10155,7 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
                 console.log(`No thumbnail found for model ${filePath}, using default image`);
                 try {
                   const fs = require('fs').promises;
-                  const defaultImagePath = './logo.png';
+                  const defaultImagePath = path.join(__dirname, 'logo.png'); // not cwd-relative: packaged apps run from another cwd
                   const data = await fs.readFile(defaultImagePath, { encoding: 'base64' });
                   tags = await aitagging.generateTagsForImage(data, settings.aiModel, tagOptions, 2000, 5, filePath);
                   successCount++;
@@ -10420,11 +10166,7 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
                   if (error.message && error.message.includes('Rate limit')) {
                     rateLimitStopped = true;
                     // Send error info with empty tags
-                    if (isServerMode && global.broadcastEvent) {
-                      global.broadcastEvent('tags-generated', filePath, [], error.message);
-                    } else if (eventSender && eventSender.send) {
-                      eventSender.send('tags-generated', filePath, [], error.message);
-                    }
+                    sendToRenderer('tags-generated', filePath, [], error.message);
                     completed++;
                     return;
                   }
@@ -10455,11 +10197,7 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
                     if (error.message && error.message.includes('Rate limit')) {
                       rateLimitStopped = true;
                       // Send error info with empty tags
-                      if (isServerMode && global.broadcastEvent) {
-                        global.broadcastEvent('tags-generated', filePath, [], error.message);
-                      } else if (eventSender && eventSender.send) {
-                        eventSender.send('tags-generated', filePath, [], error.message);
-                      }
+                      sendToRenderer('tags-generated', filePath, [], error.message);
                       completed++;
                       return;
                     }
@@ -10468,11 +10206,7 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
               }
               
               // Send the generated tags back to the renderer process
-              if (isServerMode && global.broadcastEvent) {
-                global.broadcastEvent('tags-generated', filePath, tags, null);
-              } else if (eventSender && eventSender.send) {
-                eventSender.send('tags-generated', filePath, tags, null);
-              }
+              sendToRenderer('tags-generated', filePath, tags, null);
               
               completed++;
               // Progress is now shown in the review dialog
@@ -10484,18 +10218,10 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
               if (error.message && error.message.includes('Rate limit')) {
                 rateLimitStopped = true;
                 // Send error info with empty tags
-                if (isServerMode && global.broadcastEvent) {
-                  global.broadcastEvent('tags-generated', filePath, [], error.message);
-                } else if (eventSender && eventSender.send) {
-                  eventSender.send('tags-generated', filePath, [], error.message);
-                }
+                sendToRenderer('tags-generated', filePath, [], error.message);
               } else {
                 // Send empty tags for failed models so they appear in the review dialog
-                if (isServerMode && global.broadcastEvent) {
-                  global.broadcastEvent('tags-generated', filePath, []);
-                } else if (eventSender && eventSender.send) {
-                  eventSender.send('tags-generated', filePath, []);
-                }
+                sendToRenderer('tags-generated', filePath, []);
               }
             }
           };
@@ -10510,21 +10236,13 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
           
           // Signal batch completion for multiple files
           if (totalFiles > 1) {
-            if (isServerMode && global.broadcastEvent) {
-              global.broadcastEvent('batch-tag-generation-complete');
-            } else if (eventSender && eventSender.send) {
-              eventSender.send('batch-tag-generation-complete');
-            }
+            sendToRenderer('batch-tag-generation-complete');
           }
         } catch (error) {
           console.error('Error generating tags:', error);
 
           if (filePaths.length > 1) {
-            if (isServerMode && global.broadcastEvent) {
-              global.broadcastEvent('batch-tag-generation-complete');
-            } else if (eventSender && eventSender.send) {
-              eventSender.send('batch-tag-generation-complete');
-            }
+            sendToRenderer('batch-tag-generation-complete');
           }
           
           // Close progress dialog if open
@@ -10572,15 +10290,7 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
   }
 
   // Check if any selected files are 3MF files
-  const has3MFFiles = filePaths.some(fp => {
-    const ext = path.extname(fp).toLowerCase();
-    // Handle zip entries - check the entry path extension
-    if (fp.includes('::')) {
-      const entryPath = fp.split('::')[1];
-      return path.extname(entryPath).toLowerCase() === '.3mf';
-    }
-    return ext === '.3mf';
-  });
+  const has3MFFiles = filePaths.some(is3MFLibraryPath);
   
   // Add "Pull Metadata" option for 3MF files
   if (has3MFFiles) {
@@ -10588,131 +10298,19 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
       label: 'Pull Metadata',
       click: async () => {
         try {
-          // Filter to only 3MF files
-          const threeMFFiles = filePaths.filter(fp => {
-            const ext = path.extname(fp).toLowerCase();
-            if (fp.includes('::')) {
-              const entryPath = fp.split('::')[1];
-              return path.extname(entryPath).toLowerCase() === '.3mf';
-            }
-            return ext === '.3mf';
-          });
-          
+          const threeMFFiles = filePaths.filter(is3MFLibraryPath);
           if (threeMFFiles.length === 0) {
             return;
           }
-          
-          // Check existing models to see if any have data that will be overwritten
-          const modelsWithData = [];
-          for (const filePath of threeMFFiles) {
-            const model = getModelByFilePath(filePath, { includeThumbnail: true });
-            if (model) {
-              const hasData = (model.designer && model.designer.trim()) ||
-                             (model.parentModel && model.parentModel.trim()) ||
-                             (model.notes && model.notes.trim()) ||
-                             (model.license && model.license.trim());
-              if (hasData) {
-                modelsWithData.push({
-                  filePath,
-                  fileName: model.fileName || path.basename(filePath),
-                  designer: model.designer,
-                  parentModel: model.parentModel,
-                  notes: model.notes,
-                  license: model.license
-                });
-              }
-            }
-          }
-          
-          // Show confirmation dialog if any models have existing data
+
+          // Ask before overwriting models that already have metadata
           const win = BrowserWindow.fromWebContents(event.sender);
-          if (modelsWithData.length > 0) {
-            const message = modelsWithData.length === 1
-              ? `This will overwrite existing metadata for:\n\n${modelsWithData[0].fileName}\n\nExisting data:\n${modelsWithData[0].designer ? `Designer: ${modelsWithData[0].designer}\n` : ''}${modelsWithData[0].parentModel ? `Parent Model: ${modelsWithData[0].parentModel}\n` : ''}${modelsWithData[0].notes ? `Notes: ${modelsWithData[0].notes.substring(0, 50)}${modelsWithData[0].notes.length > 50 ? '...' : ''}\n` : ''}${modelsWithData[0].license ? `License: ${modelsWithData[0].license}\n` : ''}\n\nContinue?`
-              : `This will overwrite existing metadata for ${modelsWithData.length} model(s).\n\nContinue?`;
-            
-            const confirm = await dialog.showMessageBox(win, {
-              type: 'warning',
-              title: 'Confirm Metadata Overwrite',
-              message: message,
-              buttons: ['Yes', 'No'],
-              defaultId: 1,
-              cancelId: 1
-            });
-            
-            if (confirm.response !== 0) {
-              return; // User cancelled
-            }
+          if (!(await confirm3MFOverwrite(win, findModelsWith3MFMetadata(threeMFFiles)))) {
+            return; // User cancelled
           }
-          
-          // Process each file
-          const results = [];
-          let successCount = 0;
-          let errorCount = 0;
-          let noMetadataCount = 0;
-          
-          for (const filePath of threeMFFiles) {
-            try {
-              const metadata = await extract3MFMetadata(filePath);
-              
-              // Filter metadata based on user settings
-              const filteredMetadata = filter3MFMetadataBySettings(metadata);
-              
-              if (filteredMetadata && (filteredMetadata.designer || filteredMetadata.parentModel || filteredMetadata.notes || filteredMetadata.license)) {
-                // Get or create model in database
-                let existingModel = getModelByFilePath(filePath, { includeThumbnail: true });
-                
-                if (!existingModel) {
-                  // Create new model entry
-                  const fileName = path.basename(filePath);
-                  const finalFileName = filePath.includes('::') 
-                    ? filePath.split('::').pop() 
-                    : fileName;
-                  const dateAdded = new Date().toISOString();
-                  
-                  cachedPrepare(`
-                    INSERT INTO models (filePath, fileName, designer, parentModel, notes, license, dateAdded, isNew)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-                  `).run(
-                    filePath,
-                    finalFileName,
-                    filteredMetadata.designer || null,
-                    filteredMetadata.parentModel || null,
-                    filteredMetadata.notes || null,
-                    filteredMetadata.license || null,
-                    dateAdded
-                  );
-                  
-                  results.push({ filePath, success: true, action: 'created' });
-                  successCount++;
-                } else {
-                  // Update existing model - overwrite all fields
-                  cachedPrepare(`
-                    UPDATE models 
-                    SET designer = ?, parentModel = ?, notes = ?, license = ?
-                    WHERE filePath = ?
-                  `).run(
-                    filteredMetadata.designer || null,
-                    filteredMetadata.parentModel || null,
-                    filteredMetadata.notes || null,
-                    filteredMetadata.license || null,
-                    filePath
-                  );
-                  
-                  results.push({ filePath, success: true, action: 'updated' });
-                  successCount++;
-                }
-              } else {
-                results.push({ filePath, success: false, error: 'No metadata found in 3MF file' });
-                noMetadataCount++;
-              }
-            } catch (error) {
-              console.error(`Error processing ${filePath}:`, error);
-              results.push({ filePath, success: false, error: error.message });
-              errorCount++;
-            }
-          }
-          
+
+          const { successCount, errorCount, noMetadataCount } = await apply3MFMetadataToLibrary(threeMFFiles);
+
           // Refresh the grid
           event.sender.send('refresh-grid');
           
@@ -10900,10 +10498,8 @@ ipcMain.handle('show-context-menu', async (event, fileIdentifier) => {
         if (!result.canceled && result.filePaths && result.filePaths.length > 0) {
           const destinationFolder = result.filePaths[0];
           for (const fp of filePaths) {
-            const newDestination = path.join(destinationFolder, path.basename(fp));
             try {
-              await fs.promises.rename(fp, newDestination);
-              cachedPrepare('UPDATE models SET filePath = ? WHERE filePath = ?').run(newDestination, fp);
+              await moveLibraryFileToFolder(fp, destinationFolder);
             } catch (error) {
               await dialog.showMessageBox(win, {
                 type: 'error',
@@ -11926,6 +11522,7 @@ const EXTRACT_TEMP_DIR_NAME = 'printventory-extracts';
 const EXTRACT_TEMP_FILE_PREFIX = 'printventory_';
 /** Slicer may still be reading the file after launch; delay cleanup. */
 const EXTRACT_TEMP_SLICER_CLEANUP_MS = 10 * 60 * 1000;
+const EXTRACT_TEMP_PREVIEW_CLEANUP_MS = 2 * 60 * 1000;
 const pendingExtractTempCleanups = new Set();
 
 function getOsTempRoot() {
@@ -12064,13 +11661,58 @@ async function cleanupExtractTempDirectory({
   }
 }
 
+// Join a zip entry path onto an extract folder, refusing entries such as ../../x.stl (zip-slip)
+// or absolute entry names that would write outside the chosen folder.
+function resolveZipEntryDestination(destinationPath, entryPath) {
+  const root = path.resolve(destinationPath);
+  const target = path.resolve(root, String(entryPath || '').replace(/^[\\/]+/, ''));
+  const rootWithSep = root.endsWith(path.sep) ? root : root + path.sep;
+  if (target !== root && !target.startsWith(rootWithSep)) {
+    throw new Error(`Refusing to extract outside the destination folder: ${entryPath}`);
+  }
+  return target;
+}
+
+// Extract every file of an archive into <destinationPath>/<zip name>/, keeping the archive's folders.
+// Existing files are left alone (counted as skipped); macOS resource-fork entries are ignored.
+async function extractWholeZipArchive(zipPath, destinationPath) {
+  const zipBase = path.basename(zipPath, path.extname(zipPath)).replace(/[<>:"|?*]/g, '_') || 'archive';
+  const root = path.join(path.resolve(destinationPath), zipBase);
+  if (archiveFormats.isSevenZipArchivePath(zipPath)) {
+    return await withZipFileLock(zipPath, async () => {
+      const summary = await archiveFormats.extractSevenZipArchiveTo(zipPath, root, { skipEntry: isMacOsResourceForkEntry });
+      return { folder: root, ...summary };
+    });
+  }
+  return await withZipFileLock(zipPath, async () => {
+    const StreamZip = require('node-stream-zip');
+    const zip = new StreamZip.async({ file: zipPath });
+    let extracted = 0;
+    let skipped = 0;
+    try {
+      const entries = Object.values(await zip.entries());
+      for (const entry of entries) {
+        if (entry.isDirectory || isMacOsResourceForkEntry(entry.name)) continue;
+        const destPath = resolveZipEntryDestination(root, entry.name);
+        if (fs.existsSync(destPath)) { skipped++; continue; }
+        await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+        await fs.promises.writeFile(destPath, await zip.entryData(entry.name), { flag: 'wx' });
+        extracted++;
+      }
+    } finally {
+      await zip.close();
+    }
+    return { folder: root, extracted, skipped };
+  });
+}
+
 // Helper function to extract model from zip to temp file or specified destination
 async function extractModelFromZip(zipPath, entryPath, destinationPath = null) {
   const entryData = await extractZipEntryBuffer(zipPath, entryPath);
 
   if (destinationPath) {
     // Extract to specified destination, preserving directory structure
-    const destPath = path.join(destinationPath, entryPath);
+    const destPath = resolveZipEntryDestination(destinationPath, entryPath);
     const destDir = path.dirname(destPath);
     await fs.promises.mkdir(destDir, { recursive: true });
     await fs.promises.writeFile(destPath, entryData);
@@ -12404,6 +12046,8 @@ ipcMain.handle('get3MFImages', async (event, filePath, options = {}) => {
     // Extract to temp file first
     try {
       actualFilePath = await extractModelFromZip(pathInfo.zipPath, pathInfo.entryPath);
+      // Read right away below; without this every preview left a copy of the entry in the extract temp dir.
+      scheduleExtractTempCleanup(actualFilePath, EXTRACT_TEMP_PREVIEW_CLEANUP_MS);
     } catch (error) {
       console.error('Error extracting zip entry for 3MF images:', error);
       return [];
@@ -12708,6 +12352,8 @@ ipcMain.handle('getLYSImages', async (event, filePath, options = {}) => {
   if (pathInfo.isZipEntry) {
     try {
       actualFilePath = await extractModelFromZip(pathInfo.zipPath, pathInfo.entryPath);
+      // Read right away below; without this every preview left a copy of the entry in the extract temp dir.
+      scheduleExtractTempCleanup(actualFilePath, EXTRACT_TEMP_PREVIEW_CLEANUP_MS);
     } catch (error) {
       console.error('Error extracting zip entry for LYS preview:', error);
       return [];
@@ -12761,6 +12407,8 @@ ipcMain.handle('getF3DImages', async (event, filePath, options = {}) => {
   if (pathInfo.isZipEntry) {
     try {
       actualFilePath = await extractModelFromZip(pathInfo.zipPath, pathInfo.entryPath);
+      // Read right away below; without this every preview left a copy of the entry in the extract temp dir.
+      scheduleExtractTempCleanup(actualFilePath, EXTRACT_TEMP_PREVIEW_CLEANUP_MS);
     } catch (error) {
       console.error('Error extracting zip entry for F3D preview:', error);
       return [];
@@ -12826,6 +12474,8 @@ ipcMain.handle('getChituboxImages', async (event, filePath, options = {}) => {
   if (pathInfo.isZipEntry) {
     try {
       actualFilePath = await extractModelFromZip(pathInfo.zipPath, pathInfo.entryPath);
+      // Read right away below; without this every preview left a copy of the entry in the extract temp dir.
+      scheduleExtractTempCleanup(actualFilePath, EXTRACT_TEMP_PREVIEW_CLEANUP_MS);
     } catch (error) {
       console.error('Error extracting zip entry for ChiTuBox preview:', error);
       return [];
@@ -12876,6 +12526,8 @@ ipcMain.handle('getVoxlImages', async (event, filePath, options = {}) => {
   if (pathInfo.isZipEntry) {
     try {
       actualFilePath = await extractModelFromZip(pathInfo.zipPath, pathInfo.entryPath);
+      // Read right away below; without this every preview left a copy of the entry in the extract temp dir.
+      scheduleExtractTempCleanup(actualFilePath, EXTRACT_TEMP_PREVIEW_CLEANUP_MS);
     } catch (error) {
       console.error('Error extracting zip entry for VOXL preview:', error);
       return [];
@@ -13203,137 +12855,127 @@ ipcMain.handle('cancel-3mf-preview', async (event, requestId) => {
   entry.reject?.(new Error('Preview cancelled'));
 });
 
+// ---- 3MF "Pull Metadata": shared by the context menu, the pull-3mf-metadata IPC and MCP ----
+function is3MFLibraryPath(fp) {
+  if (!fp || typeof fp !== 'string') return false;
+  const target = fp.includes('::') ? (fp.split('::')[1] || '') : fp;
+  return path.extname(target).toLowerCase() === '.3mf';
+}
+
+// Library models among filePaths that already hold designer / parent / notes / license (pulling overwrites them).
+function findModelsWith3MFMetadata(filePaths) {
+  const modelsWithData = [];
+  for (const filePath of filePaths) {
+    const model = getModelByFilePath(filePath, { includeThumbnail: false });
+    if (!model) continue;
+    const hasData = ['designer', 'parentModel', 'notes', 'license'].some((key) => model[key] && String(model[key]).trim());
+    if (hasData) {
+      modelsWithData.push({
+        filePath,
+        fileName: model.fileName || path.basename(filePath),
+        designer: model.designer,
+        parentModel: model.parentModel,
+        notes: model.notes,
+        license: model.license
+      });
+    }
+  }
+  return modelsWithData;
+}
+
+function format3MFOverwritePrompt(modelsWithData) {
+  if (modelsWithData.length !== 1) {
+    return `This will overwrite existing metadata for ${modelsWithData.length} model(s).\n\nContinue?`;
+  }
+  const m = modelsWithData[0];
+  const notes = m.notes ? String(m.notes) : '';
+  return `This will overwrite existing metadata for:\n\n${m.fileName}\n\nExisting data:\n` +
+    `${m.designer ? `Designer: ${m.designer}\n` : ''}` +
+    `${m.parentModel ? `Parent Model: ${m.parentModel}\n` : ''}` +
+    `${notes ? `Notes: ${notes.substring(0, 50)}${notes.length > 50 ? '...' : ''}\n` : ''}` +
+    `${m.license ? `License: ${m.license}\n` : ''}\n\nContinue?`;
+}
+
+// Resolves true when nothing would be overwritten or the user chose Yes.
+async function confirm3MFOverwrite(win, modelsWithData) {
+  if (!modelsWithData.length) return true;
+  const confirm = await dialog.showMessageBox(win, {
+    type: 'warning',
+    title: 'Confirm Metadata Overwrite',
+    message: format3MFOverwritePrompt(modelsWithData),
+    buttons: ['Yes', 'No'],
+    defaultId: 1,
+    cancelId: 1
+  });
+  return confirm.response === 0;
+}
+
+// Read each 3MF's metadata (filtered by the 3MF settings) and write it to the library.
+// createMissing: add a models row for a file not yet in the library; otherwise report it as an error.
+async function apply3MFMetadataToLibrary(threeMFFiles, { createMissing = true } = {}) {
+  const results = [];
+  let successCount = 0;
+  let errorCount = 0;
+  let noMetadataCount = 0;
+  for (const filePath of threeMFFiles) {
+    try {
+      const metadata = await extract3MFMetadata(filePath);
+      const filteredMetadata = filter3MFMetadataBySettings(metadata);
+      if (!(filteredMetadata && (filteredMetadata.designer || filteredMetadata.parentModel || filteredMetadata.notes || filteredMetadata.license))) {
+        results.push({ filePath, success: false, error: 'No metadata found in 3MF file' });
+        noMetadataCount++;
+        continue;
+      }
+      const values = [
+        filteredMetadata.designer || null,
+        filteredMetadata.parentModel || null,
+        filteredMetadata.notes || null,
+        filteredMetadata.license || null
+      ];
+      if (getModelByFilePath(filePath, { includeThumbnail: false })) {
+        cachedPrepare(`
+          UPDATE models SET designer = ?, parentModel = ?, notes = ?, license = ? WHERE filePath = ?
+        `).run(...values, filePath);
+        results.push({ filePath, success: true, action: 'updated' });
+        successCount++;
+      } else if (createMissing) {
+        const finalFileName = filePath.includes('::') ? filePath.split('::').pop() : path.basename(filePath);
+        cachedPrepare(`
+          INSERT INTO models (filePath, fileName, designer, parentModel, notes, license, dateAdded, isNew)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(filePath, finalFileName, ...values, new Date().toISOString());
+        results.push({ filePath, success: true, action: 'created' });
+        successCount++;
+      } else {
+        results.push({ filePath, success: false, error: 'Model not in library' });
+        errorCount++;
+      }
+    } catch (error) {
+      console.error(`Error processing ${filePath}:`, error);
+      results.push({ filePath, success: false, error: error.message });
+      errorCount++;
+    }
+  }
+  return { results, successCount, errorCount, noMetadataCount };
+}
+
 // Handler to pull metadata from 3MF files
 ipcMain.handle('pull-3mf-metadata', async (event, filePaths) => {
   try {
     const filePathsArray = Array.isArray(filePaths) ? filePaths : [filePaths];
-    
-    // Filter to only 3MF files
-    const threeMFFiles = filePathsArray.filter(fp => {
-      const ext = path.extname(fp).toLowerCase();
-      // Handle zip entries - check the entry path extension
-      if (fp.includes('::')) {
-        const entryPath = fp.split('::')[1];
-        return path.extname(entryPath).toLowerCase() === '.3mf';
-      }
-      return ext === '.3mf';
-    });
-    
+    const threeMFFiles = filePathsArray.filter(is3MFLibraryPath);
     if (threeMFFiles.length === 0) {
       throw new Error('No 3MF files selected');
     }
-    
-    // Check existing models to see if any have data that will be overwritten
-    const modelsWithData = [];
-    for (const filePath of threeMFFiles) {
-      const model = getModelByFilePath(filePath, { includeThumbnail: true });
-      if (model) {
-        const hasData = (model.designer && model.designer.trim()) ||
-                       (model.parentModel && model.parentModel.trim()) ||
-                       (model.notes && model.notes.trim()) ||
-                       (model.license && model.license.trim());
-        if (hasData) {
-          modelsWithData.push({
-            filePath,
-            fileName: model.fileName || path.basename(filePath),
-            designer: model.designer,
-            parentModel: model.parentModel,
-            notes: model.notes,
-            license: model.license
-          });
-        }
-      }
+
+    // Ask before overwriting models that already have metadata
+    const modelsWithData = findModelsWith3MFMetadata(threeMFFiles);
+    if (!(await confirm3MFOverwrite(BrowserWindow.fromWebContents(event.sender), modelsWithData))) {
+      return { success: false, cancelled: true };
     }
-    
-    // Show confirmation dialog if any models have existing data
-    if (modelsWithData.length > 0) {
-      const win = BrowserWindow.fromWebContents(event.sender);
-      const message = modelsWithData.length === 1
-        ? `This will overwrite existing metadata for:\n\n${modelsWithData[0].fileName}\n\nExisting data:\n${modelsWithData[0].designer ? `Designer: ${modelsWithData[0].designer}\n` : ''}${modelsWithData[0].parentModel ? `Parent Model: ${modelsWithData[0].parentModel}\n` : ''}${modelsWithData[0].notes ? `Notes: ${modelsWithData[0].notes.substring(0, 50)}${modelsWithData[0].notes.length > 50 ? '...' : ''}\n` : ''}${modelsWithData[0].license ? `License: ${modelsWithData[0].license}\n` : ''}\n\nContinue?`
-        : `This will overwrite existing metadata for ${modelsWithData.length} model(s).\n\nContinue?`;
-      
-      const confirm = await dialog.showMessageBox(win, {
-        type: 'warning',
-        title: 'Confirm Metadata Overwrite',
-        message: message,
-        buttons: ['Yes', 'No'],
-        defaultId: 1,
-        cancelId: 1
-      });
-      
-      if (confirm.response !== 0) {
-        return { success: false, cancelled: true };
-      }
-    }
-    
-    // Process each file
-    const results = [];
-    let successCount = 0;
-    let errorCount = 0;
-    let noMetadataCount = 0;
-    
-    for (const filePath of threeMFFiles) {
-      try {
-        const metadata = await extract3MFMetadata(filePath);
-        
-        // Filter metadata based on user settings
-        const filteredMetadata = filter3MFMetadataBySettings(metadata);
-        
-        if (filteredMetadata && (filteredMetadata.designer || filteredMetadata.parentModel || filteredMetadata.notes || filteredMetadata.license)) {
-          // Get or create model in database
-          let existingModel = getModelByFilePath(filePath, { includeThumbnail: true });
-          
-          if (!existingModel) {
-            // Create new model entry
-            const fileName = path.basename(filePath);
-            const finalFileName = filePath.includes('::') 
-              ? filePath.split('::').pop() 
-              : fileName;
-            const dateAdded = new Date().toISOString();
-            
-            cachedPrepare(`
-              INSERT INTO models (filePath, fileName, designer, parentModel, notes, license, dateAdded, isNew)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-            `).run(
-              filePath,
-              finalFileName,
-              filteredMetadata.designer || null,
-              filteredMetadata.parentModel || null,
-              filteredMetadata.notes || null,
-              filteredMetadata.license || null,
-              dateAdded
-            );
-            
-            results.push({ filePath, success: true, action: 'created' });
-            successCount++;
-          } else {
-            // Update existing model - overwrite all fields
-            cachedPrepare(`
-              UPDATE models 
-              SET designer = ?, parentModel = ?, notes = ?, license = ?
-              WHERE filePath = ?
-            `).run(
-              filteredMetadata.designer || null,
-              filteredMetadata.parentModel || null,
-              filteredMetadata.notes || null,
-              filteredMetadata.license || null,
-              filePath
-            );
-            
-            results.push({ filePath, success: true, action: 'updated' });
-            successCount++;
-          }
-        } else {
-          results.push({ filePath, success: false, error: 'No metadata found in 3MF file' });
-          noMetadataCount++;
-        }
-      } catch (error) {
-        console.error(`Error processing ${filePath}:`, error);
-        results.push({ filePath, success: false, error: error.message });
-        errorCount++;
-      }
-    }
-    
+
+    const { results, successCount, errorCount, noMetadataCount } = await apply3MFMetadataToLibrary(threeMFFiles);
+
     // Refresh the grid
     event.sender.send('refresh-grid');
     
@@ -13392,11 +13034,11 @@ ipcMain.handle('extract-zip-archive', async (event, filePath, destinationPath) =
     const entryData = await extractZipEntryBuffer(pathInfo.zipPath, pathInfo.entryPath);
 
     // Create destination path preserving directory structure
-    const destPath = path.join(destinationPath, pathInfo.entryPath);
+    const destPath = resolveZipEntryDestination(destinationPath, pathInfo.entryPath);
     const destDir = path.dirname(destPath);
     await fs.promises.mkdir(destDir, { recursive: true });
     await fs.promises.writeFile(destPath, entryData);
-    
+
     return destPath;
   } catch (error) {
     console.error('Error extracting zip archive:', error);
@@ -14197,16 +13839,8 @@ ipcMain.handle('list-directories', async (event, dirPath) => {
 ipcMain.handle('move-files', async (event, filePaths, destinationFolder) => {
   try {
     for (const filePath of filePaths) {
-      // Check if the file exists before moving
-      if (!fs.existsSync(filePath)) {
-        console.error(`File does not exist: ${filePath}`);
-        throw new Error(`File does not exist: ${filePath}`);
-      }
-
-      const newDestination = path.join(destinationFolder, path.basename(filePath));
-      console.log(`Moving file from ${filePath} to ${newDestination}`); // Log the move operation
-      await fs.promises.rename(filePath, newDestination);
-      cachedPrepare('UPDATE models SET filePath = ? WHERE filePath = ?').run(newDestination, filePath);
+      const newDestination = await moveLibraryFileToFolder(filePath, destinationFolder);
+      console.log(`Moved file from ${filePath} to ${newDestination}`);
     }
     event.sender.send('refresh-grid');
     return true;
@@ -14779,7 +14413,7 @@ async function generateTagsHandler(event, filePath) {
       console.log('No thumbnail found for model, using default image');
       try {
         const fs = require('fs').promises;
-        const defaultImagePath = './logo.png'; // Use a default image that's guaranteed to be in PNG format
+        const defaultImagePath = path.join(__dirname, 'logo.png'); // not cwd-relative: packaged apps run from another cwd
         const data = await fs.readFile(defaultImagePath, { encoding: 'base64' });
         const tags = await aitagging.generateTagsForImage(data, settings.aiModel, tagOptions, 2000, 5, filePath);
         return tags;
@@ -15263,11 +14897,9 @@ const getFileStatsHandler = async (event, filePath) => {
         throw err;
       }
       return await withZipFileLock(pathInfo.zipPath, async () => {
-        const StreamZip = require('node-stream-zip');
-        const zip = new StreamZip.async({ file: pathInfo.zipPath });
-        try {
-          const entries = await zip.entries();
-          const entry = findZipEntry(entries, pathInfo.entryPath);
+        {
+          const entries = await archiveFormats.listArchiveEntries(pathInfo.zipPath);
+          const entry = archiveFormats.findArchiveEntry(entries, pathInfo.entryPath);
           if (!entry) {
             const err = new Error(
               `ENOENT: no such file or directory, zip entry '${pathInfo.entryPath}' in '${pathInfo.zipPath}'`
@@ -15281,8 +14913,6 @@ const getFileStatsHandler = async (event, filePath) => {
             mtime: mtimeMs ? new Date(mtimeMs) : new Date(0),
             mtimeMs
           };
-        } finally {
-          await zip.close();
         }
       });
     }
@@ -15719,7 +15349,13 @@ async function saveModel(modelData) {
     const clientPrefix = (clientPrefixRow && clientPrefixRow.value) ? String(clientPrefixRow.value).replace(/\\/g, '/').trim().replace(/\/+$/, '') : '';
     const containerPrefix = (containerPrefixRow && containerPrefixRow.value) ? String(containerPrefixRow.value).replace(/\\/g, '/').trim().replace(/\/+$/, '') : '';
     const copyToNasPath = (copyToNasRow && copyToNasRow.value) ? String(copyToNasRow.value).replace(/\\/g, '/').trim().replace(/\/+$/, '') : '';
-    if (clientPrefix && containerPrefix && filePathIn && typeof filePathIn === 'string') {
+    // Mapping and copy-to-NAS are for models the extension adds. Every edit of an existing model also
+    // comes through here; remapping/copying it inserted a duplicate row and left the edit off the original.
+    const alreadyInLibrary = !!(
+      (inputId != null && cachedPrepare('SELECT 1 FROM models WHERE id = ?').get(inputId))
+      || (typeof filePathIn === 'string' && filePathIn && cachedPrepare('SELECT 1 FROM models WHERE filePath = ?').get(filePathIn))
+    );
+    if (!alreadyInLibrary && clientPrefix && containerPrefix && filePathIn && typeof filePathIn === 'string') {
       const normalizedInput = filePathIn.replace(/\\/g, '/').trim();
       const prefixNorm = clientPrefix.toLowerCase();
       const inputNorm = normalizedInput.toLowerCase();
@@ -15730,7 +15366,7 @@ async function saveModel(modelData) {
     }
     const zipSepForCopy = resolvedFilePath ? resolvedFilePath.indexOf('::') : -1;
     const srcFileForCopy = (resolvedFilePath && zipSepForCopy >= 0) ? resolvedFilePath.slice(0, zipSepForCopy) : resolvedFilePath;
-    if (copyToNasPath && srcFileForCopy && fs.existsSync(srcFileForCopy)) {
+    if (!alreadyInLibrary && copyToNasPath && srcFileForCopy && fs.existsSync(srcFileForCopy)) {
       const base = path.basename(srcFileForCopy);
       const destFile = path.join(copyToNasPath, base);
       if (!fs.existsSync(path.dirname(destFile))) fs.mkdirSync(path.dirname(destFile), { recursive: true });
@@ -15738,7 +15374,7 @@ async function saveModel(modelData) {
         fs.copyFileSync(srcFileForCopy, destFile);
         resolvedFilePath = (zipSepForCopy >= 0) ? destFile + resolvedFilePath.slice(zipSepForCopy) : destFile;
       }
-    } else if (copyToNasPath && resolvedFilePath) {
+    } else if (!alreadyInLibrary && copyToNasPath && resolvedFilePath) {
       const srcFile = (zipSepForCopy >= 0) ? resolvedFilePath.slice(0, zipSepForCopy) : resolvedFilePath;
       if (srcFile && !fs.existsSync(srcFile)) {
         console.warn('saveModel: extension path mapping resolved path not found on server:', srcFile);
@@ -15746,26 +15382,23 @@ async function saveModel(modelData) {
     }
     const filePath = resolvedFilePath;
 
-    // Standalone .zip: only add if "Include zipped models" is enabled; add each STL/3MF inside (like scan)
-    if (filePath && filePath.toLowerCase().endsWith('.zip') && !filePath.includes('::')) {
+    // Standalone archive (.zip, .rar, .7z): only add if archive support is enabled in File Type Settings;
+    // add each supported model inside (like scan)
+    if (filePath && archiveFormats.isArchivePath(filePath) && !filePath.includes('::')) {
+      const archiveLabel = archiveFormats.archiveExtension(filePath).slice(1).toUpperCase();
       const zipSetting = cachedPrepare('SELECT value FROM settings WHERE key = ?').get('enableZipArchives');
       const enableZipArchives = zipSetting && zipSetting.value === '1';
       if (!enableZipArchives) {
-        throw new Error('ZIP archives are disabled. Enable "Include zipped models" in Settings to add .zip files.');
+        throw new Error(`Archives are disabled. Turn on "Enable Archive Support (ZIP, RAR, 7Z)" in File Type Settings to add .${archiveLabel.toLowerCase()} files.`);
       }
-      // List STL/3MF entries and save each as zipPath::entryPath (same as scan)
+      if (!archiveFormats.isSupportedArchivePath(filePath)) {
+        throw new Error(`${archiveLabel} archives cannot be read by this install of Printventory.`);
+      }
+      // List model entries and save each as archivePath::entryPath (same as scan)
       if (!fs.existsSync(filePath)) {
-        throw new Error(`ZIP file not found: ${filePath}`);
+        throw new Error(`${archiveLabel} file not found: ${filePath}`);
       }
-      const entries = await withZipFileLock(filePath, async () => {
-        const StreamZip = require('node-stream-zip');
-        const zip = new StreamZip.async({ file: filePath });
-        try {
-          return await zip.entries();
-        } finally {
-          await zip.close();
-        }
-      });
+      const entries = await withZipFileLock(filePath, () => archiveFormats.listArchiveEntries(filePath));
       const modelExts = getSupportedExtensionsForLibrary(db);
       const toAdd = Object.values(entries).filter(
         (e) => !e.isDirectory
@@ -15773,7 +15406,7 @@ async function saveModel(modelData) {
           && !isMacOsResourceForkEntry(e.name)
       );
       if (toAdd.length === 0) {
-        throw new Error('No supported model files found in the ZIP file. Enable additional file types in Settings > File Type if needed.');
+        throw new Error(`No supported model files found in the ${archiveLabel} file. Enable additional file types in Settings > File Type if needed.`);
       }
       const baseMeta = {
         designer,
@@ -16103,9 +15736,14 @@ async function saveModelFromUpload(payload) {
   const baseName = requestedFileName && path.basename(String(requestedFileName).trim()) || 'model.stl';
   const safeFileName = baseName.replace(/[<>:"/\\|?*]/g, '_') || 'model.stl';
   const resolvedUploadDir = path.resolve(uploadDir);
-  const targetPath = path.join(resolvedUploadDir, safeFileName);
-  const targetPathResolved = path.resolve(targetPath);
+  let targetPathResolved = path.resolve(path.join(resolvedUploadDir, safeFileName));
   if (!targetPathResolved.startsWith(resolvedUploadDir)) throw new Error('Invalid path');
+  // Same as the inbox upload: never overwrite an earlier upload (and its library row) with the same name.
+  if (fs.existsSync(targetPathResolved)) {
+    const ext = path.extname(safeFileName);
+    const stem = path.basename(safeFileName, ext);
+    targetPathResolved = path.resolve(path.join(resolvedUploadDir, `${stem}-${Date.now()}${ext}`));
+  }
   if (!fs.existsSync(resolvedUploadDir)) fs.mkdirSync(resolvedUploadDir, { recursive: true });
   let buffer;
   try {
@@ -16117,7 +15755,7 @@ async function saveModelFromUpload(payload) {
   fs.writeFileSync(targetPathResolved, buffer);
   return await saveModel({
     filePath: targetPathResolved,
-    fileName: safeFileName,
+    fileName: path.basename(targetPathResolved),
     designer: designer || null,
     source: source || null,
     notes: notes || null,

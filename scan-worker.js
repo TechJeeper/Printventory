@@ -11,6 +11,7 @@ const {
   compileExcludeDirs,
   isExcludedDir
 } = require('./scan-skip');
+const archiveFormats = require('./archive-formats');
 
 // We'll load StreamZip after receiving the node_modules path from the main process
 let StreamZip = null;
@@ -273,6 +274,8 @@ async function scanDirectory(directoryPath, maxFileSize, enableZipArchives = fal
   /** Every file-type dirent seen while walking the tree (matches legacy totalFiles meaning). */
   let traversedFileEntries = 0;
   const extSet = buildScanExtensionSet(scanExtensions);
+  // .zip always; .rar / .7z when the 7-Zip (WASM) reader is installed.
+  const archiveExtSet = new Set(enableZipArchives ? archiveFormats.supportedArchiveExtensions() : []);
   const SCAN_FLUSH_BATCH = 400;
 
   const flushDiscoveredFiles = (force = false) => {
@@ -286,7 +289,7 @@ async function scanDirectory(directoryPath, maxFileSize, enableZipArchives = fal
     if (shouldSkipFileName(fileName)) return false;
     const ext = path.extname(fileName).toLowerCase();
     if (extSet.has(ext)) return true;
-    if (enableZipArchives && ext === '.zip') return true;
+    if (archiveExtSet.has(ext)) return true;
     return false;
   };
 
@@ -403,12 +406,13 @@ async function scanDirectory(directoryPath, maxFileSize, enableZipArchives = fal
         } else {
           skippedDueToSize++;
         }
-      } else if (enableZipArchives && ext === '.zip') {
-          // Scan inside ZIP using same scanExtensions
-        // ZIP files still need stat for size check
+      } else if (archiveExtSet.has(ext)) {
+        // Scan inside the archive using the same scanExtensions; archives still need stat for the size check
         const stats = await fs.promises.stat(filePath);
         if (stats.size <= maxFileSize) {
-          const zipScan = await scanZipFile(filePath, maxFileSize, extSet);
+          const zipScan = ext === '.zip'
+            ? await scanZipFile(filePath, maxFileSize, extSet)
+            : await scanSevenZipArchive(filePath, maxFileSize, extSet);
           if (zipScan.files.length > 0) {
             files.push(...zipScan.files);
             flushDiscoveredFiles();
@@ -443,6 +447,8 @@ async function scanDirectory(directoryPath, maxFileSize, enableZipArchives = fal
     for (const entry of Object.values(entries)) {
       if (!entry.isDirectory) {
         if (shouldSkipEntryPath(entry.name, scanExcludeNames)) continue;
+        // Password-protected entries can't be read for thumbnails or previews, so leave them out.
+        if (entry.encrypted) continue;
         const ext = path.extname(entry.name).toLowerCase();
         if (extSet.has(ext)) {
           if (entry.size <= maxFileSize) {
@@ -486,11 +492,45 @@ async function scanDirectory(directoryPath, maxFileSize, enableZipArchives = fal
   return { files, skippedDueToSize };
 }
 
+// .rar / .7z: same entry records as scanZipFile (isZipArchive marks any archive entry).
+async function scanSevenZipArchive(archivePath, maxFileSize, extSet) {
+  const files = [];
+  let skippedDueToSize = 0;
+  try {
+    const entries = await archiveFormats.listArchiveEntries(archivePath);
+    for (const entry of Object.values(entries)) {
+      if (entry.isDirectory || shouldSkipEntryPath(entry.name, scanExcludeNames)) continue;
+      // Password-protected entries can't be read for thumbnails or previews, so leave them out.
+      if (entry.encrypted) continue;
+      if (!extSet.has(path.extname(entry.name).toLowerCase())) continue;
+      if (entry.size > maxFileSize) {
+        skippedDueToSize++;
+        continue;
+      }
+      files.push({
+        filePath: `${archivePath}::${entry.name}`,
+        fileName: entry.name,
+        size: entry.size,
+        mtime: entry.time ? new Date(entry.time) : new Date(),
+        hash: null,
+        isZipArchive: true,
+        zipEntryPath: entry.name,
+        zip_path: entry.name
+      });
+    }
+  } catch (error) {
+    // Unreadable, encrypted or broken archives are skipped like invalid zips.
+    console.warn(`Skipping unreadable archive ${archivePath}: ${error && error.message ? error.message : error}`);
+  }
+  return { files, skippedDueToSize };
+}
+
 parentPort.on('message', async ({ directoryPath, maxFileSize, enableZipArchives, scanExtensions, excludeFolderNames, excludeDirectories, nodeModulesPath: passedNodeModulesPath }) => {
   scanExcludeNames = normalizeExcludeNames(excludeFolderNames);
   // Set the node_modules path if provided
   if (passedNodeModulesPath) {
     nodeModulesPath = passedNodeModulesPath;
+    archiveFormats.setModuleSearchPaths([passedNodeModulesPath]);
     console.log(`[Worker] Received node_modules path: ${nodeModulesPath}`);
   }
   

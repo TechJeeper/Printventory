@@ -341,8 +341,11 @@ async function performCombinedSearch(options) {
     if (viewLibMsg) viewLibMsg.style.display = "none";
 
     // Filtered and unfiltered views both page in SQL. Tags/filaments are already in the WHERE clause.
+    // Each later page doubles (up to the max) so a large library loads in a few round trips:
+    // every page re-runs the query with a larger OFFSET and re-renders the grid.
     const PROGRESSIVE_INITIAL = 500;
     const PROGRESSIVE_CHUNK = 1200;
+    const PROGRESSIVE_CHUNK_MAX = 9600;
 
     const filteredModels = await getCombinedFilteredModels({ limit: PROGRESSIVE_INITIAL });
     if (searchGeneration !== myGeneration) return;
@@ -382,9 +385,10 @@ async function performCombinedSearch(options) {
       try {
         let acc = filteredModels.slice();
         let offset = acc.length;
+        let chunkLimit = PROGRESSIVE_CHUNK;
         while (true) {
           const chunk = await getCombinedFilteredModels({
-            limit: PROGRESSIVE_CHUNK,
+            limit: chunkLimit,
             offset
           });
           if (searchGeneration !== myGeneration) return;
@@ -392,8 +396,10 @@ async function performCombinedSearch(options) {
           acc = acc.concat(chunk);
           offset += chunk.length;
           updateFilterIndicator(acc.length);
-          await renderPage(acc, chunk.length < PROGRESSIVE_CHUNK);
-          if (chunk.length < PROGRESSIVE_CHUNK) break;
+          const lastPage = chunk.length < chunkLimit;
+          await renderPage(acc, lastPage);
+          if (lastPage) break;
+          chunkLimit = Math.min(chunkLimit * 2, PROGRESSIVE_CHUNK_MAX);
           await yieldForProgressiveLibraryLoad();
         }
         if (searchGeneration !== myGeneration) return;
@@ -599,7 +605,7 @@ function updateFilterIndicator(count) {
           ? ` (${document.querySelector('input[name="designer-combine"]:checked')?.value === "AND" ? "all" : "any"})` : "";
         const invertLabel = inverted.designer ? '<span class="pill-invert">NOT</span>' : '';
         message += `<div class="filter-pill ${inverted.designer ? 'inverted' : ''}" data-filter-type="designer">
-          Designer: ${list}${dMode} ${invertLabel}
+          Designer: ${esc(list)}${dMode} ${invertLabel}
           <span class="filter-remove" data-filter-type="designer">×</span>
         </div>`;
       }
@@ -613,7 +619,7 @@ function updateFilterIndicator(count) {
           ? ` (${document.querySelector('input[name="license-combine"]:checked')?.value === "AND" ? "all" : "any"})` : "";
         const invertLabel = inverted.license ? '<span class="pill-invert">NOT</span>' : '';
         message += `<div class="filter-pill ${inverted.license ? 'inverted' : ''}" data-filter-type="license">
-          License: ${list}${lMode} ${invertLabel}
+          License: ${esc(list)}${lMode} ${invertLabel}
           <span class="filter-remove" data-filter-type="license">×</span>
         </div>`;
       }
@@ -627,7 +633,7 @@ function updateFilterIndicator(count) {
           ? ` (${document.querySelector('input[name="parentModel-combine"]:checked')?.value === "AND" ? "all" : "any"})` : "";
         const invertLabel = inverted.parentModel ? '<span class="pill-invert">NOT</span>' : '';
         message += `<div class="filter-pill ${inverted.parentModel ? 'inverted' : ''}" data-filter-type="parentModel">
-          Parent: ${list}${pMode} ${invertLabel}
+          Parent: ${esc(list)}${pMode} ${invertLabel}
           <span class="filter-remove" data-filter-type="parentModel">×</span>
         </div>`;
       }
@@ -677,7 +683,7 @@ function updateFilterIndicator(count) {
       // Add file type filter pill if active
       if (fileType) {
         message += `<div class="filter-pill" data-filter-type="fileType">
-          Type: ${fileType}
+          Type: ${esc(fileType)}
           <span class="filter-remove" data-filter-type="fileType">×</span>
         </div>`;
       }
@@ -685,7 +691,7 @@ function updateFilterIndicator(count) {
       // Add directory filter pill if active
       if (window.currentDirectoryFilter) {
         message += `<div class="filter-pill" data-filter-type="directory">
-          Directory: ${window.currentDirectoryFilter}
+          Directory: ${esc(window.currentDirectoryFilter)}
           <span class="filter-remove" data-filter-type="directory">×</span>
         </div>`;
       }
@@ -854,6 +860,12 @@ async function initializeCombinedSearch() {
 
   console.log("Combined search elements found, initializing event listeners.");
 
+  // search.js and renderer.js both call this. The filter selects below are cloned (old listeners
+  // dropped) on every call, but the search button, input, clear button, notes toggle and AND/OR/NOT
+  // links are not, so a second call doubled their handlers (Enter ran ~4 searches; NOT added twice).
+  const wireOnce = searchButton.dataset.combinedSearchWired !== "1";
+  searchButton.dataset.combinedSearchWired = "1";
+
   // Add filter change handlers
   const filterElements = [
     'designer-select',
@@ -935,7 +947,7 @@ async function initializeCombinedSearch() {
     } catch (error) {
       console.error("Error loading searchIncludeNotes:", error);
     }
-    notesToggle.addEventListener("change", async () => {
+    if (wireOnce) notesToggle.addEventListener("change", async () => {
       try {
         await window.electron.saveSetting("searchIncludeNotes", notesToggle.checked ? "1" : "0");
       } catch (error) {
@@ -1040,7 +1052,7 @@ async function initializeCombinedSearch() {
     }
   });
 
-  searchButton.addEventListener("click", async () => {
+  if (wireOnce) searchButton.addEventListener("click", async () => {
     const raw = searchInput.value.trim();
     lastSearchTerm = raw;
     console.log("Filter search button clicked with term:", raw);
@@ -1064,7 +1076,7 @@ async function initializeCombinedSearch() {
     await performCombinedSearch();
   });
 
-  searchInput.addEventListener("keypress", (e) => {
+  if (wireOnce) searchInput.addEventListener("keypress", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       console.log("Enter pressed in search field:", searchInput.value);
@@ -1078,7 +1090,7 @@ async function initializeCombinedSearch() {
     }
   });
 
-  clearButton.addEventListener("click", async () => {
+  if (wireOnce) clearButton.addEventListener("click", async () => {
     console.log("Clear filter search button clicked");
     searchInput.value = "";
     lastSearchTerm = "";
@@ -1095,7 +1107,7 @@ async function initializeCombinedSearch() {
     searchInput.focus();
   });
 
-  searchInput.addEventListener("input", () => {
+  if (wireOnce) searchInput.addEventListener("input", () => {
     if (searchInput.value.trim()) {
       clearButton.classList.remove("hidden");
       clearButton.style.display = "block";
@@ -1107,7 +1119,7 @@ async function initializeCombinedSearch() {
 
   const wireSearchBoolLink = (id, fn) => {
     const el = document.getElementById(id);
-    if (!el || typeof fn !== "function") return;
+    if (!wireOnce || !el || typeof fn !== "function") return;
     el.addEventListener("click", async (e) => {
       e.preventDefault();
       if (el.getAttribute("aria-disabled") === "true") return;

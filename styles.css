@@ -774,6 +774,76 @@ body.server-mode #preview-slicer-menu {
   box-sizing: border-box;
 }
 
+/* One-line path summary (folders clickable, file name kept visible) with a toggle for the tree */
+.path-tree-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.path-tree-container:not(.path-tree-collapsed) .path-tree-summary {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.path-tree-collapsed .path-tree-item {
+  display: none;
+}
+.path-tree-summary .path-tree-toggle {
+  flex: 0 0 18px;
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--primary-accent, #00d4ff);
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.path-tree-summary .path-tree-toggle:hover {
+  background: rgba(255, 255, 255, 0.1);
+  transform: none;
+}
+.path-tree-crumbs {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.path-tree-crumb-dirs {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgba(255, 255, 255, 0.6);
+}
+.path-tree-crumbs .path-tree-crumb {
+  display: inline;
+  flex: none;
+  color: inherit;
+}
+.path-tree-crumbs .path-tree-crumb:hover {
+  color: #fff;
+  background: transparent;
+  text-decoration: underline;
+}
+.path-tree-crumb-file {
+  flex: 0 0 auto;
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .path-tree-container:focus-within {
   border-color: #00d4ff;
   box-shadow: 0 0 0 3px rgba(0, 212, 255, 0.1);
@@ -920,6 +990,18 @@ button:disabled {
   margin-bottom: 12px;
 }
 
+.bundle-details > .form-group[hidden] {
+  display: none;
+}
+
+.bundle-details .bundle-notes {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 80px;
+  resize: vertical;
+  font: inherit;
+}
+
 .bundle-details-path-row {
   display: flex;
   gap: 8px;
@@ -1064,6 +1146,17 @@ button:disabled {
   flex: 1 1 0;
   min-width: 0;
   max-width: none;
+}
+
+/* Flatten is a text button: size it to its label instead of the 28px icon square (it showed only "latte") */
+.model-details .designer-input-container #flatten-parent-button {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .model-details .designer-input-container .icon-button,
@@ -7767,6 +7860,25 @@ dialog:not([open]) {
   width: 80px;
 }
 
+/* Every Settings field spans the same width (selects, colour rows, the textarea and text inputs
+   ended at three different points). */
+#settings-dialog .form-group > select,
+#settings-dialog .form-group > textarea,
+#settings-dialog .form-group > input[type="text"],
+#settings-dialog .form-group > .setting-color-row {
+  width: 100%;
+  max-width: 100%;
+  margin-left: 0;
+  margin-right: 0;
+  box-sizing: border-box;
+}
+
+/* Line the stray note up with the field labels */
+#settings-dialog form > p.setting-description {
+  padding-left: var(--settings-group-inset, 20px);
+  padding-right: var(--settings-group-inset, 20px);
+}
+
 .setting-color-row {
   display: flex;
   gap: 8px;
@@ -8891,6 +9003,35 @@ dialog:not([open]) {
 .file-item-preview .thumbnail-container > .new-status {
   right: 8px;
   max-width: min(46%, calc(100% - 56px));
+}
+
+/* Multi-image cards: the next-image arrow strip covers the right edge on hover, so fade New out
+   while the arrows are showing (it is back as soon as the pointer leaves). */
+.file-grid .thumbnail-wrapper .thumbnail-container > .new-status {
+  transition: opacity 0.15s ease;
+}
+.file-grid .thumbnail-wrapper:hover .thumbnail-container > .new-status {
+  opacity: 0;
+}
+
+/* The "…" menu bar appears along the bottom of the thumbnail on hover; lift the 1/N counter above it. */
+.file-grid .thumbnail-wrapper > .thumbnail-count-badge {
+  transition: bottom 0.15s ease;
+}
+.file-grid .thumbnail-wrapper:hover > .thumbnail-count-badge {
+  bottom: 34px !important;
+}
+
+/* Same card layout whether the thumbnail has one image or several (the wrapper swallowed the
+   12px gap under the image), and details start at the top instead of floating mid-section. */
+.file-item-detailed .thumbnail-wrapper {
+  margin-bottom: 12px;
+}
+.file-item-detailed .thumbnail-wrapper > .thumbnail-container {
+  margin-bottom: 0;
+}
+.file-item-detailed .file-details {
+  align-items: flex-start;
 }
 
 .duplicate-group-header {

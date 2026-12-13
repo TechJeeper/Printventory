@@ -184,17 +184,13 @@ function loadSearch() {
     }
   };
   window.window = window;
-  const pages = {
-    '500:0': 500,
-    '1200:500': 1200,
-    '1200:1700': 300
-  };
+  // A 2000-model library paged like SQL LIMIT/OFFSET, whatever page sizes search.js asks for.
+  const totalModels = 2000;
   window.electron = {
     getModelsFiltered: async (filters) => {
-      const limit = filters.limit;
+      const limit = filters.limit == null ? totalModels : filters.limit;
       const offset = filters.offset || 0;
-      const count = pages[`${limit}:${offset}`];
-      if (count == null) return [];
+      const count = Math.max(0, Math.min(limit, totalModels - offset));
       return new Array(count).fill(null).map((_, i) => ({ filePath: `p${offset + i}.stl` }));
     }
   };

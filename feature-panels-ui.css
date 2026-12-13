@@ -338,7 +338,26 @@
 }
 .numeric-filters-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  /* minmax(0, 1fr): columns may shrink below the inputs' natural width instead of overflowing */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  /* A label that wraps to two lines must not push its input below the one beside it */
+  align-items: end;
 }
-.numeric-filters-grid .form-group { margin: 0; }
+/* The cells are .form-group too: drop the sidebar group padding so they line up with the other filters */
+.numeric-filters-grid .form-group {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.numeric-filters-grid .form-group label {
+  margin-bottom: 6px;
+  line-height: 1.25;
+}
+.numeric-filters-grid input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}

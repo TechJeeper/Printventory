@@ -22,8 +22,10 @@ function ensureSchema(db) {
 /**
  * Parse common slicer header comments from G-code text.
  */
+const GCODE_HEAD_BYTES = 64 * 1024;
+
 function parseGcodeHeader(text) {
-  const src = String(text || '').slice(0, 64 * 1024);
+  const src = String(text || '').slice(0, GCODE_HEAD_BYTES);
   const meta = {
     estimatedTimeSec: null,
     filamentGrams: null,
@@ -109,11 +111,14 @@ function findSlicedFilesBeside(modelPath, { readdirSync = fs.readdirSync, statSy
     return [];
   }
   const base = path.basename(filePath, path.extname(filePath)).toLowerCase();
+  const selfPath = path.resolve(filePath).toLowerCase();
   const out = [];
   for (const name of entries) {
     const ext = path.extname(name).toLowerCase();
     if (!SLICED_EXTS.has(ext)) continue;
     const full = path.join(dir, name);
+    // A .3mf model would otherwise be listed as its own sliced file.
+    if (path.resolve(full).toLowerCase() === selfPath) continue;
     try {
       if (!statSync(full).isFile()) continue;
     } catch (_) {
@@ -149,7 +154,24 @@ function isAttachableGcodePath(filePath) {
 /**
  * Manually associate a .gcode / .bgcode file with a model (any folder).
  */
-function attachGcode(db, modelId, gcodePath, { readFileSync = fs.readFileSync, existsSync = fs.existsSync } = {}) {
+/**
+ * Read only the start of a G-code file: parseGcodeHeader looks at the first 64 KB, and reading
+ * a multi-hundred-MB file whole blocks the main process (or exceeds V8's string limit).
+ */
+function readGcodeHead(filePath, maxBytes) {
+  // Also called as readFileSync(fp, 'utf8') through attachGcode's injectable reader.
+  if (typeof maxBytes !== 'number' || !(maxBytes > 0)) maxBytes = GCODE_HEAD_BYTES;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(maxBytes);
+    const bytesRead = fs.readSync(fd, buffer, 0, maxBytes, 0);
+    return buffer.toString('utf8', 0, bytesRead);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function attachGcode(db, modelId, gcodePath, { readFileSync = readGcodeHead, existsSync = fs.existsSync } = {}) {
   ensureSchema(db);
   const id = Number(modelId);
   if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid model id');
@@ -205,8 +227,7 @@ function indexForModel(db, modelId, modelPath, fsApi) {
     let meta = {};
     if (/\.gcode$/i.test(fp)) {
       try {
-        const text = fs.readFileSync(fp, 'utf8');
-        meta = parseGcodeHeader(text);
+        meta = parseGcodeHeader(readGcodeHead(fp));
       } catch (_) { /* ignore */ }
     }
     upsertSlicedFile(db, { modelId, filePath: fp, meta });
@@ -308,6 +329,7 @@ async function sendToPrinter(printer, slicedFilePath, deps = {}) {
 module.exports = {
   ensureSchema,
   parseGcodeHeader,
+  readGcodeHead,
   findSlicedFilesBeside,
   upsertSlicedFile,
   attachGcode,

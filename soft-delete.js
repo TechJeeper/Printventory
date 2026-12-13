@@ -41,11 +41,14 @@ function softRemoveFromLibrary(db, modelId) {
 
   const now = new Date().toISOString();
   const { thumbnail, ...rest } = row;
-  db.prepare(`
-    INSERT INTO removed_models (model_id, filePath, fileName, snapshot_json, removed_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(id, row.filePath || null, row.fileName || null, JSON.stringify(rest), now);
-  db.prepare('UPDATE models SET deleted_at = ? WHERE id = ?').run(now, id);
+  // One transaction: a crash between the two writes left a snapshot for a model that was still live.
+  db.transaction(() => {
+    db.prepare(`
+      INSERT INTO removed_models (model_id, filePath, fileName, snapshot_json, removed_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(id, row.filePath || null, row.fileName || null, JSON.stringify(rest), now);
+    db.prepare('UPDATE models SET deleted_at = ? WHERE id = ?').run(now, id);
+  })();
   return { removed: true, id, removedAt: now, filePath: row.filePath, fileName: row.fileName };
 }
 
@@ -68,7 +71,8 @@ function restore(db, removedOrModelId) {
       : null;
     if (stillThere) {
       db.prepare('UPDATE models SET deleted_at = NULL WHERE id = ?').run(modelId);
-      db.prepare('DELETE FROM removed_models WHERE id = ?').run(id);
+      // snapRow.id, not the input id: the input is usually a model id, which would delete another model's snapshot.
+      db.prepare('DELETE FROM removed_models WHERE id = ?').run(snapRow.id);
       return db.prepare('SELECT * FROM models WHERE id = ?').get(modelId);
     }
     // Row was hard-deleted — re-insert from snapshot
@@ -85,7 +89,7 @@ function restore(db, removedOrModelId) {
     const result = db.prepare(
       `INSERT INTO models (${insertCols.join(',')}) VALUES (${insertCols.map(() => '?').join(',')})`
     ).run(...insertCols.map((c) => snap[c]));
-    db.prepare('DELETE FROM removed_models WHERE id = ?').run(id);
+    db.prepare('DELETE FROM removed_models WHERE id = ?').run(snapRow.id);
     return db.prepare('SELECT * FROM models WHERE id = ?').get(result.lastInsertRowid);
   }
 
@@ -133,16 +137,23 @@ function purgeOlderThan(db, days = 30) {
       WHERE deleted_at IS NOT NULL AND deleted_at < ?
     `).all(cutoff);
     const del = db.prepare('DELETE FROM models WHERE id = ?');
-    for (const row of rows) {
-      try {
-        const printEvents = require('./print-events');
-        if (printEvents.deletePrintRowsForModel) printEvents.deletePrintRowsForModel(db, row.id);
-      } catch (_) {}
-      try { db.prepare('DELETE FROM model_tags WHERE model_id = ?').run(row.id); } catch (_) {}
-      try { db.prepare('DELETE FROM model_filaments WHERE model_id = ?').run(row.id); } catch (_) {}
-      del.run(row.id);
-      modelPurged += 1;
-    }
+    let printEvents = null;
+    try { printEvents = require('./print-events'); } catch (_) {}
+    const prepareOptional = (sql) => { try { return db.prepare(sql); } catch (_) { return null; } };
+    const delTags = prepareOptional('DELETE FROM model_tags WHERE model_id = ?');
+    const delFilaments = prepareOptional('DELETE FROM model_filaments WHERE model_id = ?');
+    // One transaction for the whole purge instead of four autocommits per model.
+    db.transaction(() => {
+      for (const row of rows) {
+        try {
+          if (printEvents && printEvents.deletePrintRowsForModel) printEvents.deletePrintRowsForModel(db, row.id);
+        } catch (_) {}
+        try { if (delTags) delTags.run(row.id); } catch (_) {}
+        try { if (delFilaments) delFilaments.run(row.id); } catch (_) {}
+        del.run(row.id);
+        modelPurged += 1;
+      }
+    })();
   } catch (_) {}
 
   return { purged: snapResult.changes + modelPurged, cutoff, days: d };

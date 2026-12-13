@@ -1,6 +1,6 @@
 {
   "name": "printventory",
-  "version": "3.0.4",
+  "version": "3.0.5",
   "description": "Printventory",
   "main": "main.js",
   "scripts": {
@@ -30,6 +30,7 @@
     "test": "playwright test",
     "test:bundle": "node bundle-keys.test.js",
     "test:print-events": "node print-events.test.js",
+    "test:library-import": "node library-import.test.js",
     "test:printers": "node printer-manager.test.js",
     "test:printer-discovery": "node printer-discovery.test.js",
     "test:folder-tree": "node folder-tree-lib.test.js",
@@ -100,8 +101,10 @@
       "asarUnpack": [
         "**/*.node",
         "**/node_modules/node-stream-zip/**/*",
+        "**/node_modules/7z-wasm/**/*",
         "scan-worker.js",
-        "scan-skip.js"
+        "scan-skip.js",
+        "archive-formats.js"
       ]
     },
     "win": {
@@ -111,8 +114,10 @@
       "asarUnpack": [
         "**/*.node",
         "**/node_modules/node-stream-zip/**/*",
+        "**/node_modules/7z-wasm/**/*",
         "scan-worker.js",
-        "scan-skip.js"
+        "scan-skip.js",
+        "archive-formats.js"
       ]
     },
     "linux": {
@@ -133,8 +138,10 @@
       "asarUnpack": [
         "**/*.node",
         "**/node_modules/node-stream-zip/**/*",
+        "**/node_modules/7z-wasm/**/*",
         "scan-worker.js",
-        "scan-skip.js"
+        "scan-skip.js",
+        "archive-formats.js"
       ]
     },
     "nsis": {
@@ -178,6 +185,7 @@
       "db-repair.js",
       "bundle-keys.js",
       "zip-extract.js",
+      "archive-formats.js",
       "preload.js",
       "input-dialog-preload.js",
       "input-dialog.html",
@@ -197,6 +205,7 @@
       "parts-stock.css",
       "filament.js",
       "print-events.js",
+      "library-import.js",
       "print-history.js",
       "spoolman.js",
       "index.html",
@@ -308,7 +317,8 @@
       "feature-panels-ui.js",
       "feature-panels-ui.css",
       "installer.nsh",
-      "node_modules/node-stream-zip/**/*"
+      "node_modules/node-stream-zip/**/*",
+      "node_modules/7z-wasm/**/*"
     ],
     "directories": {
       "buildResources": ".",
@@ -349,6 +359,7 @@
     }
   },
   "dependencies": {
+    "7z-wasm": "1.2.0",
     "acme-client": "^5.4.0",
     "better-sqlite3": "^12.11.1",
     "chart.js": "^4.4.0",

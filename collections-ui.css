@@ -27,6 +27,37 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+/* The global button rule (width 90%, faded look) squeezed the heading onto two lines and made
+   "Save current" hard to see: size the link to its text and keep it at full strength. */
+#saved-searches-under-search .saved-searches-under-search-label {
+  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+#saved-searches-under-search .saved-search-link-btn {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  margin: 0;
+  padding: 2px 0;
+  opacity: 1;
+  filter: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--primary-accent, #00d4ff);
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* Low Contrast turns the accent into a dark grey, which disappears on the dark sidebar */
+body[data-ui-theme="low-contrast"] #saved-searches-under-search .saved-search-link-btn {
+  color: rgba(255, 255, 255, 0.78);
+}
+#saved-searches-under-search .saved-search-link-btn:hover {
+  filter: brightness(1.2);
+  transform: none;
+}
 .saved-searches-chip-list {
   display: flex;
   flex-wrap: wrap;

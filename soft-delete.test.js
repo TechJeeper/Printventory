@@ -44,6 +44,35 @@ function createDb() {
 }
 
 (async () => {
+  await test('restore by model id removes that model snapshot, not the row whose id matches', () => {
+    const db = createDb();
+    const ins = db.prepare('INSERT INTO models (filePath, fileName) VALUES (?, ?)');
+    for (let i = 1; i <= 3; i += 1) ins.run(`C:/m${i}.stl`, `m${i}.stl`);
+    // Snapshot ids no longer line up with model ids: model 3 -> snap 1, model 1 -> snap 2, model 2 -> snap 3.
+    softDelete.softRemoveFromLibrary(db, 3);
+    softDelete.softRemoveFromLibrary(db, 1);
+    softDelete.softRemoveFromLibrary(db, 2);
+    softDelete.restore(db, 2);
+    const remaining = db.prepare('SELECT model_id FROM removed_models ORDER BY model_id').all().map((r) => r.model_id);
+    assert.deepStrictEqual(remaining, [1, 3]);
+    assert.strictEqual(db.prepare('SELECT deleted_at FROM models WHERE id = 2').get().deleted_at, null);
+    db.close();
+  });
+
+  await test('purgeOlderThan removes old soft-deleted rows in one pass', () => {
+    const db = createDb();
+    const ins = db.prepare('INSERT INTO models (filePath, fileName, deleted_at) VALUES (?, ?, ?)');
+    ins.run('C:/old1.stl', 'old1.stl', '2000-01-01T00:00:00.000Z');
+    ins.run('C:/old2.stl', 'old2.stl', '2000-01-01T00:00:00.000Z');
+    ins.run('C:/new.stl', 'new.stl', new Date().toISOString());
+    ins.run('C:/live.stl', 'live.stl', null);
+    const result = softDelete.purgeOlderThan(db, 30);
+    assert.strictEqual(result.purged, 2);
+    const left = db.prepare('SELECT fileName FROM models ORDER BY fileName').all().map((r) => r.fileName);
+    assert.deepStrictEqual(left, ['live.stl', 'new.stl']);
+    db.close();
+  });
+
   await test('softRemoveFromLibrary sets deleted_at and snapshots', () => {
     const db = createDb();
     const id = db.prepare(

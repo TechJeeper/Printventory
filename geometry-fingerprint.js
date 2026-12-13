@@ -88,9 +88,14 @@ function histogramDistance(a, b) {
  * Similarity score 0–1 (1 = identical).
  */
 function fingerprintDistance(a, b) {
-  const fa = computeFingerprint(a);
-  const fb = computeFingerprint(b);
-  const weights = { triangles: 0.25, bbox: 0.3, volume: 0.2, surface: 0.15, hist: 0.1 };
+  return scoreFingerprints(computeFingerprint(a), computeFingerprint(b));
+}
+
+const FINGERPRINT_WEIGHTS = { triangles: 0.25, bbox: 0.3, volume: 0.2, surface: 0.15, hist: 0.1 };
+
+/** Score two already-computed fingerprints (computeFingerprint output). */
+function scoreFingerprints(fa, fb) {
+  const weights = FINGERPRINT_WEIGHTS;
   const triSim = 1 - relDiff(fa.triangleCount, fb.triangleCount);
   let bboxSim = 0;
   for (let i = 0; i < 3; i += 1) {
@@ -176,9 +181,18 @@ function findNearDuplicates(db, threshold) {
   }
 
   const fps = rows.map(rowToFingerprint);
-  for (let i = 0; i < rows.length; i += 1) {
-    for (let j = i + 1; j < rows.length; j += 1) {
-      const score = fingerprintDistance(fps[i], fps[j]);
+  // Compare in triangle-count order so the inner loop can stop early: every other term is at most 1,
+  // so a pair scores at most weight*triSim + (1 - weight). Once that bound drops below the threshold,
+  // every later (larger) triangle count is further away too. Same groups as comparing every pair.
+  const order = fps.map((_, i) => i).sort((a, b) => fps[a].triangleCount - fps[b].triangleCount);
+  const triWeight = FINGERPRINT_WEIGHTS.triangles;
+  for (let oi = 0; oi < order.length; oi += 1) {
+    const i = order[oi];
+    for (let oj = oi + 1; oj < order.length; oj += 1) {
+      const j = order[oj];
+      const triSim = 1 - relDiff(fps[i].triangleCount, fps[j].triangleCount);
+      if (triWeight * triSim + (1 - triWeight) < minScore - 1e-12) break;
+      const score = scoreFingerprints(fps[i], fps[j]);
       if (score >= minScore) union(i, j);
     }
   }
@@ -199,7 +213,7 @@ function findNearDuplicates(db, threshold) {
     let minPair = 1;
     for (let i = 0; i < members.length; i += 1) {
       for (let j = i + 1; j < members.length; j += 1) {
-        minPair = Math.min(minPair, fingerprintDistance(members[i].fingerprint, members[j].fingerprint));
+        minPair = Math.min(minPair, scoreFingerprints(members[i].fingerprint, members[j].fingerprint));
       }
     }
     groups.push({
@@ -306,27 +320,34 @@ function findSimilarModels(db, modelId, limit = 12) {
   if (!seedRow) return [];
   const seedFp = rowToFingerprint(seedRow);
   const rows = db.prepare(`
-    SELECT g.*, m.fileName, m.filePath, m.thumbnail
+    SELECT g.*, m.fileName, m.filePath
     FROM model_geometry g
     JOIN models m ON m.id = g.model_id
     WHERE g.model_id != ?
   `).all(id);
   const scored = [];
   for (const row of rows) {
-    const score = fingerprintDistance(seedFp, rowToFingerprint(row));
+    const score = scoreFingerprints(seedFp, rowToFingerprint(row));
     if (score < 0.7) continue;
     scored.push({
       model_id: row.model_id,
       modelId: row.model_id,
       fileName: row.fileName,
       filePath: row.filePath,
-      thumbnail: row.thumbnail,
+      thumbnail: null,
       score,
       source: 'geometry'
     });
   }
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, Math.max(1, Math.min(Number(limit) || 12, 100)));
+  // Thumbnails are large data URLs: load them only for the rows returned, not every candidate.
+  const top = scored.slice(0, Math.max(1, Math.min(Number(limit) || 12, 100)));
+  const getThumb = db.prepare('SELECT thumbnail FROM models WHERE id = ?');
+  for (const item of top) {
+    const thumbRow = getThumb.get(item.model_id);
+    item.thumbnail = thumbRow ? thumbRow.thumbnail : null;
+  }
+  return top;
 }
 
 module.exports = {

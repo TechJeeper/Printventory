@@ -121,3 +121,51 @@ test('scan applies folder tags only to paths inserted by that scan', () => {
   assert.ok(renderer.includes("saveSetting('autoTagFromFolderOnScan'"));
   assert.ok(renderer.includes("getSetting('autoTagFromFolderOnScan')"));
 });
+
+const { getTagNamesForPath, pasteTagsToModels } = require('../folder-tags');
+
+function seedTagged(db) {
+  const addModel = db.prepare('INSERT INTO models (filePath, fileName) VALUES (?, ?)');
+  for (const p of ['C:/lib/source.stl', 'C:/lib/a.stl', 'C:/lib/b.stl']) addModel.run(p, path.basename(p));
+  const link = (filePath, name) => {
+    const model = db.prepare('SELECT id FROM models WHERE filePath = ?').get(filePath);
+    db.prepare('INSERT OR IGNORE INTO model_tags (model_id, tag_id) VALUES (?, ?)').run(model.id, ensureTagId(db, name));
+  };
+  link('C:/lib/source.stl', 'Kitchen');
+  link('C:/lib/source.stl', 'cup');
+  link('C:/lib/a.stl', 'kitchen');
+  link('C:/lib/a.stl', 'Old');
+  return link;
+}
+
+test('copy tags reads the source model tags in name order', () => {
+  const db = createDb();
+  seedTagged(db);
+  assert.deepStrictEqual(getTagNamesForPath(db, 'C:/lib/source.stl'), ['cup', 'Kitchen']);
+  assert.deepStrictEqual(getTagNamesForPath(db, 'C:/lib/missing.stl'), []);
+  db.close();
+});
+
+test('paste tags adds to existing tags without duplicating case variants', () => {
+  const db = createDb();
+  seedTagged(db);
+  const copied = getTagNamesForPath(db, 'C:/lib/source.stl');
+  const result = pasteTagsToModels(db, ['C:/lib/a.stl', 'C:/lib/b.stl', 'C:/lib/missing.stl'], copied, 'add');
+  assert.deepStrictEqual(tagsFor(db, 'C:/lib/a.stl'), ['cup', 'Kitchen', 'Old']);
+  assert.deepStrictEqual(tagsFor(db, 'C:/lib/b.stl'), ['cup', 'Kitchen']);
+  assert.deepStrictEqual(result, { updated: 2, tagsAdded: 3, tagsRemoved: 0 });
+  assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM tags').get().c, 3, 'no new tag rows for case variants');
+  const again = pasteTagsToModels(db, ['C:/lib/a.stl', 'C:/lib/b.stl'], copied, 'add');
+  assert.deepStrictEqual(again, { updated: 0, tagsAdded: 0, tagsRemoved: 0 });
+  db.close();
+});
+
+test('paste tags with replace leaves exactly the copied tags', () => {
+  const db = createDb();
+  seedTagged(db);
+  const result = pasteTagsToModels(db, ['C:/lib/a.stl'], ['Kitchen', 'cup', ' CUP ', ''], 'replace');
+  assert.deepStrictEqual(tagsFor(db, 'C:/lib/a.stl'), ['cup', 'Kitchen']);
+  assert.deepStrictEqual(result, { updated: 1, tagsAdded: 1, tagsRemoved: 1 });
+  assert.deepStrictEqual(tagsFor(db, 'C:/lib/source.stl'), ['cup', 'Kitchen'], 'source untouched');
+  db.close();
+});

@@ -14,9 +14,23 @@
   const FOLDER_MAX = 560;
   const FOLDER_DEFAULT = 280;
 
+  // The compact brand appears only once the tall logo (#sidebar-brand-hero) has scrolled out of
+  // view; a fixed 64px threshold showed both at once while the logo's lower half was still on screen.
   // Hysteresis avoids flicker at the threshold; CSS transitions handle the fade.
-  const BRAND_SHOW_AT = 64;
-  const BRAND_HIDE_AT = 28;
+  const BRAND_SHOW_FALLBACK = 64;
+  // Small: showing/hiding the compact bar changes the pin height by ~52px and scroll anchoring moves
+  // scrollTop the same way, which already keeps it from flickering at the threshold.
+  const BRAND_HYSTERESIS = 2;
+
+  function brandThresholds(root) {
+    const hero = document.getElementById('sidebar-brand-hero');
+    // Bottom of the logo block in the sidebar's scroll coordinates (0 when hidden)
+    const heroBottom = hero && hero.offsetParent
+      ? hero.getBoundingClientRect().bottom - root.getBoundingClientRect().top + root.scrollTop
+      : 0;
+    const showAt = heroBottom > 0 ? Math.max(BRAND_SHOW_FALLBACK, heroBottom) : BRAND_SHOW_FALLBACK;
+    return { showAt, hideAt: Math.max(0, showAt - BRAND_HYSTERESIS) };
+  }
 
   let expanded = false;
   let observer = null;
@@ -40,10 +54,13 @@
     let next = brandCompact;
     if (forced) {
       next = true;
-    } else if (brandCompact && root.scrollTop <= BRAND_HIDE_AT) {
-      next = false;
-    } else if (!brandCompact && root.scrollTop >= BRAND_SHOW_AT) {
-      next = true;
+    } else {
+      const { showAt, hideAt } = brandThresholds(root);
+      if (brandCompact && root.scrollTop <= hideAt) {
+        next = false;
+      } else if (!brandCompact && root.scrollTop >= showAt) {
+        next = true;
+      }
     }
 
     if (next === brandCompact && root.classList.contains('brand-compact') === next) {

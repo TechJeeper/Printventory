@@ -55,6 +55,9 @@ ipcRenderer.on = function(channel, ...args) {
   return originalOn(channel, ...args);
 };
 
+let hashProgressIpcListener = null;
+let hashCompleteIpcListener = null;
+
 contextBridge.exposeInMainWorld('electron', {
   isServerMode: () => ipcRenderer.invoke('is-server-mode'),
   sendSupportLogs: (payload) => ipcRenderer.invoke('send-support-logs', payload || {}),
@@ -324,11 +327,18 @@ contextBridge.exposeInMainWorld('electron', {
   generateMissingHashes: (filters) => ipcRenderer.invoke('generateMissingHashes', filters),
   cancelHashGeneration: () => ipcRenderer.invoke('cancel-hash-generation'),
   calculateFileHash: (filePath) => ipcRenderer.invoke('calculate-file-hash', filePath),
+  // Each hash run registers again; replace the previous run's listener (not removeAllListeners: the
+  // renderer also keeps a global listener on these channels). Stacked listeners made one completion
+  // show the failure warning once per earlier run.
   onHashGenerationProgress: (callback) => {
-    ipcRenderer.on('hash-generation-progress', (_, progress) => callback(progress));
+    if (hashProgressIpcListener) ipcRenderer.removeListener('hash-generation-progress', hashProgressIpcListener);
+    hashProgressIpcListener = (_, progress) => callback(progress);
+    ipcRenderer.on('hash-generation-progress', hashProgressIpcListener);
   },
   onHashGenerationComplete: (callback) => {
-    ipcRenderer.on('hash-generation-complete', (_, result) => callback(result || {}));
+    if (hashCompleteIpcListener) ipcRenderer.removeListener('hash-generation-complete', hashCompleteIpcListener);
+    hashCompleteIpcListener = (_, result) => callback(result || {});
+    ipcRenderer.on('hash-generation-complete', hashCompleteIpcListener);
   },
   getThumbnail: (filePath) => ipcRenderer.invoke('getThumbnail', filePath),
   getThumbnailsPrimaryBatch: (filePaths) => ipcRenderer.invoke('get-thumbnails-primary-batch', filePaths),
@@ -456,7 +466,6 @@ contextBridge.exposeInMainWorld('electron', {
   saveSlicer: (slicer) => ipcRenderer.invoke('save-slicer', slicer),
   deleteSlicer: (id) => ipcRenderer.invoke('delete-slicer', id),
   clearAndSaveSlicers: (slicers) => ipcRenderer.invoke('clear-and-save-slicers', slicers),
-  getAppVersion: () => version,
   getFileStats: (filePath) => ipcRenderer.invoke('get-file-stats', filePath),
   startTransaction: () => ipcRenderer.invoke('database:start-transaction'),
   commitTransaction: () => ipcRenderer.invoke('database:commit-transaction'),

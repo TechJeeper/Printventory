@@ -369,8 +369,8 @@
             if (BRIDGE_DEBUG) console.log('[Bridge] Received event:', data.channel, 'with args:', data.args);
             const eventListeners = window._electronEventListeners || {};
             const listeners = eventListeners[data.channel] || [];
-            console.log('[Bridge] Found', listeners.length, 'listener(s) for channel:', data.channel);
-            if (listeners.length === 0) {
+            if (BRIDGE_DEBUG) console.log('[Bridge] Found', listeners.length, 'listener(s) for channel:', data.channel);
+            if (BRIDGE_DEBUG && listeners.length === 0) {
               console.warn('[Bridge] No listeners registered for event channel:', data.channel);
               // Debug: Show all registered channels
               const allChannels = Object.keys(eventListeners);
@@ -396,7 +396,8 @@
             }
             listeners.forEach((listener, index) => {
               try {
-                console.log('[Bridge] Calling listener', index, 'for channel:', data.channel, 'with args:', data.args);
+                // Not logged by default: the console capture stringifies every arg (thumbnail payloads, progress floods).
+                if (BRIDGE_DEBUG) console.log('[Bridge] Calling listener', index, 'for channel:', data.channel, 'with args:', data.args);
                 listener(...(data.args || []));
               } catch (error) {
                 console.error('[Bridge] Error in event listener:', error);
@@ -424,10 +425,22 @@
           if (!connectionReadyResolve) {
             resetConnectionReady();
           }
+          // Replies for calls sent on this socket can never arrive now. Fail them so they release their
+          // IPC slots, instead of holding them until their (up to 10 min) timeouts expire.
+          if (pendingRequests.size) {
+            const stale = Array.from(pendingRequests.values());
+            pendingRequests.clear();
+            stale.forEach(function(pending) {
+              try { pending.reject(new Error('WebSocket disconnected')); } catch (_) { /* ignore */ }
+            });
+          }
           if (reconnectAttempts < maxReconnectAttempts) {
             reconnectAttempts++;
             console.log('[Bridge] Reconnect attempt', reconnectAttempts, 'in', 1000 * reconnectAttempts, 'ms');
             setTimeout(connect, 1000 * reconnectAttempts);
+          } else {
+            // Keep retrying slowly (e.g. a long Docker restart); a successful open resets reconnectAttempts.
+            setTimeout(connect, 10000);
           }
         }
       };
@@ -783,6 +796,16 @@
     });
   };
   
+  // Server mode broadcasts library-soft-removed after a remove; without this the browser never showed
+  // the Undo toast. Replaces earlier listeners, like preload's removeAllListeners.
+  window.electron.onLibrarySoftRemoved = function(callback) {
+    window._electronEventListeners = window._electronEventListeners || {};
+    window._electronEventListeners['library-soft-removed'] = [];
+    window.electron.on('library-soft-removed', function(payload) {
+      callback(payload || {});
+    });
+  };
+
   window.electron.onOpenServerModeInfo = function(callback) {
     window.electron.on('open-server-mode-info', async () => {
       await callback();
@@ -926,6 +949,19 @@
     }
   };
 
+  // Each hash run registers again; drop the previous run's listener so completion fires once
+  // (the renderer's own global listener on these channels is left alone).
+  const hashRunListeners = {};
+  function replaceHashRunListener(channel, listener) {
+    const list = window._electronEventListeners && window._electronEventListeners[channel];
+    const prev = hashRunListeners[channel];
+    if (list && prev) {
+      const i = list.indexOf(prev);
+      if (i >= 0) list.splice(i, 1);
+    }
+    hashRunListeners[channel] = listener;
+  }
+
   window.electron.onHashGenerationProgress = function(callback) {
     console.log('[Bridge] ===== onHashGenerationProgress CALLED =====');
     console.log('[Bridge] Callback type:', typeof callback);
@@ -949,6 +985,7 @@
         console.error('[Bridge] Error in hash-generation-progress callback:', error);
       }
     };
+    replaceHashRunListener('hash-generation-progress', listener);
     // Use the bridge's on method directly to ensure it's registered
     if (typeof window.electron.on === 'function') {
       window.electron.on('hash-generation-progress', listener);
@@ -979,6 +1016,7 @@
         console.error('[Bridge] Error in hash-generation-complete callback:', error);
       }
     };
+    replaceHashRunListener('hash-generation-complete', listener);
     // Use the bridge's on method directly to ensure it's registered
     if (typeof window.electron.on === 'function') {
       window.electron.on('hash-generation-complete', listener);

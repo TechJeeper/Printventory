@@ -133,6 +133,9 @@
 
     ["designer", "license", "parentModel", "tags", "filaments"].forEach((kind) => {
       document.querySelectorAll(`input[name="${kind}-combine"]`).forEach((radio) => {
+        // Radios are not cloned like the chip containers above; wire once across repeated init calls.
+        if (radio.dataset.combineWired === "1") return;
+        radio.dataset.combineWired = "1";
         radio.addEventListener("change", async () => {
           window.multiFilterCombine[kind] = getCombine(kind);
           if (typeof window.performCombinedSearch === "function") {
@@ -238,7 +241,8 @@
       if (tok.t === "not") return true;
       if (tok.t === "filter") {
         const k = String(tok.kind || "").trim();
-        if (!k || !["designer", "license", "parentModel", "tag", "fileType", "printed", "isNew", "favorite", "rating", "ratingMin"].includes(k)) return false;
+        // Must match the kinds main.js accepts; filament was missing, so a filament pill silently stopped filtering.
+        if (!k || !["designer", "license", "parentModel", "tag", "filament", "fileType", "printed", "isNew", "favorite", "rating", "ratingMin"].includes(k)) return false;
         const v = tok.value != null ? String(tok.value).trim() : "";
         if (k === "printed") return v === "printed" || v === "not-printed" || v === "unprinted" || v === "want" || v === "queued" || v === "printing" || v === "failed" || v === "ever-printed" || v === "never-printed";
         if (k === "isNew") return v === "new" || v === "not-new";
@@ -249,7 +253,7 @@
       }
       if (tok.t === "filterMulti") {
         const k = String(tok.kind || "").trim();
-        if (!["designer", "license", "parentModel", "tag"].includes(k)) return false;
+        if (!["designer", "license", "parentModel", "tag", "filament"].includes(k)) return false;
         return Array.isArray(tok.values) && tok.values.some((x) => String(x).trim());
       }
       return false;
