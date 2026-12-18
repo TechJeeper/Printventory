@@ -86,6 +86,7 @@ const filesToCopy = [
   'thumbnail-compress.js',
   'extract-lys-preview.js',
   'parse-lys-geometry.js',
+  'parse-lyl-scene.js',
   'step-assembly.js',
   'slicer.js',
   'guide.js',

@@ -1,6 +1,6 @@
 {
   "name": "printventory",
-  "version": "3.0.5",
+  "version": "3.0.6",
   "description": "Printventory",
   "main": "main.js",
   "scripts": {
@@ -235,6 +235,7 @@
       "extract-chitubox-preview.js",
       "extract-voxl-preview.js",
       "parse-lys-geometry.js",
+      "parse-lyl-scene.js",
       "step-assembly.js",
       "slicer.js",
       "guide.js",

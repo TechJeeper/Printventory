@@ -44,6 +44,8 @@ test('stl header and empty mesh errors are permanent skips', () => {
   assert.strictEqual(isPermanentThumbnailSkipError(new Error('Model contains no drawable mesh geometry')), true);
   assert.strictEqual(isPermanentThumbnailSkipError(new Error('No mesh geometry found in model')), true);
   assert.strictEqual(isPermanentThumbnailSkipError(new Error('Failed to fetch')), true);
+  assert.strictEqual(isPermanentThumbnailSkipError(new Error('No STL source meshes found in LYL file')), true);
+  assert.strictEqual(isPermanentThumbnailSkipError(new Error('No readable STL meshes found in LYL file')), true);
   assert.strictEqual(isPermanentThumbnailSkipError(new Error('Loading model timed out after 30000ms')), false);
 });
 

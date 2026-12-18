@@ -14,6 +14,7 @@ importScripts('vendor/OBJLoader.js');
 importScripts('vendor/PLYLoader.js');
 importScripts('threemf-mesh-extract.js');
 importScripts('parse-lys-geometry.js');
+importScripts('parse-lyl-scene.js');
 importScripts('stl-sanity.js');
 
 function workerErrorMessage(error) {
@@ -339,21 +340,46 @@ function parseLysDocument(buffer) {
 }
 
 /**
- * Layerling .lyl projects are ZIPs. Their finished shapes are stored in a
- * Layerling-only mesh format, but the STLs the user imported are kept under
- * assets/source/. Render those, centred and laid out left to right, so the
- * parts do not pile up at their own origins.
+ * Layerling .lyl projects are ZIPs. Draw the current scene from project.json
+ * (Layerling meshes, imported STLs and simple primitives, each placed where the
+ * user put it). If that fails, fall back to the imported STLs under
+ * assets/source/, laid out left to right.
  */
 function parseLylDocument(buffer) {
   let entries;
   try {
     entries = fflate.unzipSync(new Uint8Array(buffer), {
-      filter: (file) => /\.stl$/i.test(file.name) && !/(^|\/)__macosx\//i.test(file.name)
+      filter: (file) => !/(^|\/)__macosx\//i.test(file.name) && !/\.(png|jpe?g|webp)$/i.test(file.name)
     });
   } catch (error) {
     throw new Error(`Could not open LYL archive: ${workerErrorMessage(error)}`);
   }
-  const names = Object.keys(entries);
+
+  let sceneError = null;
+  const sceneApi = self.parseLylScene;
+  if (sceneApi && typeof sceneApi.buildLylScene === 'function' && entries['project.json']) {
+    try {
+      const meshes = sceneApi.buildLylScene(entries);
+      const group = new THREE.Group();
+      for (const mesh of meshes) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
+        geometry.computeVertexNormals();
+        const hex = /^#?([0-9a-f]{6})$/i.exec(String(mesh.color || ''));
+        if (hex) {
+          const n = parseInt(hex[1], 16);
+          geometry.userData.color = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+        }
+        group.add(new THREE.Mesh(geometry));
+      }
+      if (group.children.length) return group;
+    } catch (error) {
+      sceneError = error;
+    }
+  }
+
+  const names = Object.keys(entries).filter((n) => /\.stl$/i.test(n));
+  if (!names.length && sceneError) throw sceneError;
   const sourceNames = names.filter((n) => /^assets\/source\//i.test(n));
   const stlNames = (sourceNames.length ? sourceNames : names).sort();
   if (!stlNames.length) throw new Error('No STL source meshes found in LYL file');

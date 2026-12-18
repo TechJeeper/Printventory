@@ -51,6 +51,9 @@ function isPermanentThumbnailSkipError(error) {
     || /STL file too small/i.test(msg)
     || /no drawable mesh/i.test(msg)
     || /no mesh geometry/i.test(msg)
+    // Layerling .lyl with nothing Printventory can draw.
+    || /no (STL source|readable STL) meshes found in LYL/i.test(msg)
+    || /no drawable objects found in LYL/i.test(msg)
     || /failed to fetch/i.test(msg);
 }
 

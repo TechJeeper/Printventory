@@ -15433,7 +15433,10 @@ async function saveModel(modelData) {
       return { success: true, expanded: true, count: toAdd.length };
     }
 
-    // Ensure tags is always an array, even if a single string was passed
+    // Ensure tags is always an array, even if a single string was passed.
+    // Undefined means this save is not about tags: keep the model's current tags
+    // (an empty array still clears them). Matches updateModelsBatch.
+    const tagsProvided = rawTags !== undefined;
     const tags = rawTags ? (Array.isArray(rawTags) ? rawTags : [rawTags]) : [];
 
     console.log(`Processing notes field: "${notes}"`);
@@ -15606,7 +15609,7 @@ async function saveModel(modelData) {
 
     // Now handle tags in a separate transaction if we have a valid model ID
     // Note: We need to process tags even if the array is empty (to remove all tags)
-    if (modelId && tags && Array.isArray(tags)) {
+    if (modelId && tagsProvided && Array.isArray(tags)) {
       try {
         console.log(`Processing ${tags.length} tags for model ID ${modelId}`);
         

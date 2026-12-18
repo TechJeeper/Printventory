@@ -4,6 +4,12 @@ All notable changes contributed via pull request are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.6] - 2026-12-17
+
+### Fixes
+- Layerling (`.lyl`) projects get real previews instead of the "corrupted" thumbnail: the current scene is drawn with Layerling's own meshes, imported STLs and basic shapes (box, rounded box, cylinder, cone, pyramid, sphere), placed and coloured as in Layerling. Files with nothing Printventory can draw are no longer retried on every thumbnail pass.
+- MCP `update_model` no longer clears a model's tags when `tags` isn't sent (#136).
+
 ## [3.0.5] - 2026-12-13
 
 ### New
