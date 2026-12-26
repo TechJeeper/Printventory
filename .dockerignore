@@ -45,8 +45,9 @@ verify.spec.js
 .scp
 .macssh
 .env
-scripts/.discord
-scripts/publish-beta-release.local.json
+# Credentials and local config: never let these into an image
+scripts/.*
+scripts/*.local.json
 
 # Database files (will be created in container)
 printventory.db
