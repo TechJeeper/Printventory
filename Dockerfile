@@ -1,13 +1,9 @@
 # Printventory Server Mode Docker Image
-# Electron 43+ V8 headers require C++20 (GCC 13+). Bookworm's GCC 12 fails to compile better-sqlite3.
+# better-sqlite3 13+ ships Node-API prebuilt binaries, so nothing is compiled here.
 FROM node:22-trixie-slim
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
-    # Build tools for native modules (better-sqlite3)
-    g++ \
-    make \
-    python3 \
     # Xvfb for headless display support
     xvfb \
     # Session bus so Electron/Chromium stops spamming dbus connection errors
@@ -58,7 +54,7 @@ RUN apt-get update && apt-get install -y \
 # Set working directory
 WORKDIR /app
 
-# Copy package files and scripts (needed for postinstall hook)
+# Copy package files and scripts
 COPY package*.json ./
 COPY scripts/ ./scripts/
 
@@ -82,7 +78,7 @@ ENV ELECTRON_BUILDER_CACHE=/tmp/.electron-builder-cache
 # ENV ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
 
 # Install npm dependencies (including devDependencies for Electron)
-# Skip postinstall during install; rebuild native modules explicitly below
+# --ignore-scripts: no dependency needs a native build
 RUN npm config set proxy null && \
     npm config set https-proxy null && \
     npm config set registry https://registry.npmjs.org/ && \
@@ -96,10 +92,8 @@ RUN npm config set proxy null && \
      npm install --ignore-scripts) && \
     npm cache clean --force
 
-# Rebuild native modules for Electron (requires GCC 13+ from trixie)
-RUN rm -rf node_modules/better-sqlite3/build || true && \
-    npx @electron/rebuild --version=$(node -p 'require("electron/package.json").version') || \
-    npx electron-builder install-app-deps
+# Fail the build if the prebuilt SQLite module does not load on this platform
+RUN node -e "new (require('better-sqlite3'))(':memory:').close()"
 
 # Copy application files
 COPY main.js db-repair.js bundle-keys.js zip-extract.js archive-formats.js preload.js input-dialog-preload.js input-dialog.html renderer.js notes-markdown.js dedup-preferred.js organize-library.js organize-library-ui.js organize-library.css index.html styles.css theme.css notes-markdown.css preview-wall.css thumbnail-progress.css thumbnail-progress.js ./

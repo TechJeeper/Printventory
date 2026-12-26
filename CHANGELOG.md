@@ -4,6 +4,15 @@ All notable changes contributed via pull request are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.7] - 2026-12-26
+
+### Security
+- Updated every library with a known vulnerability, including the bundled 3MF XML parser and unzip code. `npm audit` now reports none.
+- Moved from Electron 43 to Electron 45, which keeps receiving security fixes.
+
+### Under the hood
+- SQLite now ships prebuilt for each platform, so nothing is compiled at install time.
+
 ## [3.0.6] - 2026-12-17
 
 ### Fixes

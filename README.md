@@ -228,10 +228,10 @@ To generate thumbnails outside Printventory: list models with `get_models_missin
 
 Before building Printventory from source, ensure you have the following installed:
 
-- [Node.js](https://nodejs.org/) (v16.x or later recommended)
+- [Node.js](https://nodejs.org/) (v22.22.2 or later)
 - [npm](https://www.npmjs.com/) (v8.x or later)
 - [Git](https://git-scm.com/)
-- Platform-specific build tools:
+- Platform-specific build tools and Python 3 (npm runs a node-gyp check during install):
   - **Windows**: Visual Studio Build Tools with C++ development workload
   - **macOS**: Xcode Command Line Tools (`xcode-select --install`)
 
@@ -250,7 +250,7 @@ Install all required dependencies:
 npm install
 ```
 
-This will also run the `postinstall` script to install app-specific dependencies (including native modules like `better-sqlite3`).
+Native modules such as `better-sqlite3` ship prebuilt binaries, so nothing is compiled for Electron. To install without the build tools, use `npm install --ignore-scripts`.
 
 ### Development Mode
 

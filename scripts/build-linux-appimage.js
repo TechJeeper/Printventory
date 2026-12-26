@@ -82,9 +82,8 @@ function buildWithWSL() {
     process.exit(1);
   }
   
-  // Always install/rebuild dependencies in WSL to ensure native modules are built for Linux
-  // Windows node_modules won't work for Linux builds (especially better-sqlite3)
-  console.log('Installing/rebuilding dependencies in WSL (native modules need Linux build)...');
+  // Install in WSL so platform-specific packages match Linux
+  console.log('Installing dependencies in WSL...');
   try {
     execSync(`wsl bash -c "cd '${wslProjectRoot}' && npm install"`, { stdio: 'inherit' });
   } catch (error) {
@@ -92,43 +91,13 @@ function buildWithWSL() {
     process.exit(1);
   }
   
-  // Clean any existing native module builds to ensure fresh rebuild
-  console.log('Cleaning existing native module builds...');
+  // better-sqlite3 ships a prebuilt Linux binary; a leftover local build would be loaded instead of it.
   try {
     execSync(`wsl bash -c "cd '${wslProjectRoot}' && rm -rf node_modules/better-sqlite3/build"`, { stdio: 'inherit' });
   } catch (error) {
     // Ignore errors if directory doesn't exist
   }
-  
-  // Explicitly rebuild native modules for Electron on Linux
-  // Use @electron/rebuild which is more reliable than electron-builder install-app-deps
-  console.log('Rebuilding native modules for Electron on Linux...');
-  try {
-    execSync(`wsl bash -c "cd '${wslProjectRoot}' && npx @electron/rebuild --version=\$(node -p 'require(\\\"electron/package.json\\\").version')"`, { stdio: 'inherit' });
-  } catch (error) {
-    console.error('Failed to rebuild native modules for Electron');
-    console.error('Trying alternative method...');
-    // Fallback to electron-builder install-app-deps
-    try {
-      execSync(`wsl bash -c "cd '${wslProjectRoot}' && npx electron-builder install-app-deps"`, { stdio: 'inherit' });
-    } catch (fallbackError) {
-      console.error('Both rebuild methods failed. Please ensure build tools are installed in WSL:');
-      console.error('  wsl sudo apt-get update');
-      console.error('  wsl sudo apt-get install -y build-essential python3');
-      process.exit(1);
-    }
-  }
-  
-  // Verify the native module was built correctly
-  console.log('Verifying native module build...');
-  try {
-    const nativeModulePath = `node_modules/better-sqlite3/build/Release/better_sqlite3.node`;
-    execSync(`wsl bash -c "cd '${wslProjectRoot}' && test -f '${nativeModulePath}' && file '${nativeModulePath}'"`, { stdio: 'inherit' });
-    console.log('✓ Native module built successfully');
-  } catch (error) {
-    console.warn('⚠ Warning: Could not verify native module build');
-  }
-  
+
   // Build the AppImage
   console.log('Building AppImage in WSL...\n');
   try {
@@ -148,14 +117,11 @@ function buildWithContainer() {
   console.log(`Using ${runtimeLabel} for Linux build...\n`);
   
   // Create a temporary Dockerfile for building
-  const dockerfileContent = `# Electron 43+ V8 headers require C++20 (GCC 13+). Bookworm's GCC 12 fails to compile better-sqlite3.
+  const dockerfileContent = `# better-sqlite3 13+ ships Node-API prebuilt binaries, so nothing is compiled here.
 FROM node:22-trixie-slim
 
 # Install build dependencies for AppImage and native modules
 RUN apt-get update && apt-get install -y \\
-    g++ \\
-    make \\
-    python3 \\
     libnss3 \\
     libatk-bridge2.0-0 \\
     libdrm2 \\
@@ -181,21 +147,18 @@ RUN npm config set fetch-retries 5 && \\
     npm config set fetch-retry-maxtimeout 120000 && \\
     npm config set fetch-timeout 300000
 
-# Copy package files and scripts (needed for postinstall hook)
+# Copy package files and scripts
 COPY package*.json ./
 COPY scripts/ ./scripts/
 
-# Skip postinstall during install; rebuild native modules explicitly below
+# --ignore-scripts: no dependency needs a native build
 RUN npm install --ignore-scripts --loglevel=error || \\
     (sleep 5 && npm install --ignore-scripts --loglevel=error) || \\
     (sleep 10 && npm install --ignore-scripts --loglevel=error) && \\
     npm cache clean --force
 
-# Clean any existing native module builds to ensure fresh rebuild
-RUN rm -rf node_modules/better-sqlite3/build || true
-
-# Rebuild native modules for Electron on Linux (requires GCC 13+ from trixie)
-RUN npx @electron/rebuild --version=$(node -p 'require("electron/package.json").version') || npx electron-builder install-app-deps
+# Fail the build if the prebuilt SQLite module does not load on this platform
+RUN node -e "new (require('better-sqlite3'))(':memory:').close()"
 
 # Copy application files
 COPY . .

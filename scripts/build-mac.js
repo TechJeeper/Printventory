@@ -1,7 +1,7 @@
 /**
- * macOS universal DMG build. Cleans better-sqlite3 native artifacts first so
- * electron-builder can rebuild per-arch without EACCES on .forge-meta (often
- * caused by root-owned or read-only files from sudo npm or a stale Desktop copy).
+ * macOS universal DMG build. Removes any locally compiled better-sqlite3 first:
+ * it would be loaded instead of the per-arch prebuilt binaries that ship with
+ * the package, and it only matches one architecture.
  */
 const fs = require('fs');
 const path = require('path');

@@ -8795,7 +8795,7 @@ ipcMain.handle('fetch-thangs-page', async (event, url) => {
     
     // Closed in finally: a goto timeout or evaluate error otherwise left a headless Chromium running.
     browser = await puppeteer.launch({
-      headless: 'new'  // Use new headless mode
+      headless: true
     });
     
     const page = await browser.newPage();
