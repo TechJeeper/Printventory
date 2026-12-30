@@ -133,6 +133,16 @@ Each model has a **status** (Unprinted, Want, Queued, Printing, Printed, Failed)
 - Filters include each status plus **Ever printed** / **Never printed** (based on successful log entries, not the sticky status).
 - Existing models that were only checked as Printed keep that status with “No logged prints yet” until you backfill.
 
+### Print Queue board
+
+Open **Print Queue** from the toolbar (or press Ctrl/Cmd+K and type "Print Queue") for a board with Want, Queued, Printing, Printed and Failed columns.
+
+- Drag a card to another column to change its status.
+- Parts from the same ZIP or with the same parent model share one project card showing how many are printed. Moving that card moves every part. Use **Undo** to restore the previous statuses.
+- Click the parts button on a project card to see its parts and move them individually.
+- A project sits where its remaining work is: Printing if any part is printing, then Queued, Want and Failed. It sits in Printed when none of those apply, even if some parts are still unprinted.
+- Moving a card changes status only. Use **Log a print** to add to the print history.
+
 ## AI Tagging
 
 AI Tagging uses artificial intelligence to automatically suggest tags for your 3D models based on their appearance and characteristics.
@@ -243,6 +253,7 @@ When a scan finds **two or more** STL/3MF files in the same folder or inside the
 
 ### Maintenance
 - Regular backups recommended
+- If the database file has grown large, use **Compact Database** in Backup/Restore to give its unused space back to your drive. It makes a verified backup next to the database first (`printventory-before-compact.db`), which you can delete afterwards. Compacting needs free disk space of about three times the data in the library.
 - Use the context menu for quick actions
 - Check for duplicates periodically using the De-Dup tool (optionally limited to the models currently in view)
 - Use Print Roulette to discover forgotten models in your collection

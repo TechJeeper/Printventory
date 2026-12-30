@@ -214,6 +214,10 @@ if [[ ! -x "$ELECTRON_BIN" ]]; then
   exit 1
 fi
 
+# No-op when Electron is already installed (it is baked into the Docker image).
+# Avoids Electron's own installer, which crashes on CPUs without AVX2.
+node "${APP_ROOT}/scripts/install-electron.js"
+
 # --no-sandbox: allow running as root (Docker / typical LXC).
 # Filter Chromium dbus/gpu probe noise from stderr.
 exec "$ELECTRON_BIN" . \

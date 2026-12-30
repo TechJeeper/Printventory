@@ -98,6 +98,8 @@ const filesToCopy = [
   'filament.js',
   'print-events.js',
   'scheduled-backup.js',
+  'db-compact.js',
+  'db-compact-worker.js',
   'print-history.js',
   'spoolman.js',
   'mcp-server.js',

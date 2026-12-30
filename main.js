@@ -45,6 +45,7 @@ const { applyFolderTagsToModels: applyFolderTagsInDb, shouldAutoTagNewScanFiles,
 const { repairModelTags } = require('./db-repair');
 const { unlinkLibraryFile, trashLibraryFile, buildDeleteSummary } = require('./delete-model-file');
 const scheduledBackup = require('./scheduled-backup');
+const dbCompact = require('./db-compact');
 const {
   planOrganize,
   withFreeSpace,
@@ -422,8 +423,21 @@ const ipcHandlerRegistry = new Map();
 const _ipcMainHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => {
   ipcHandlerRegistry.set(channel, handler);
-  return _ipcMainHandle(channel, handler);
+  return _ipcMainHandle(channel, async (event, ...args) => {
+    if (DB_GATE_EXEMPT_CHANNELS.has(channel)) return handler(event, ...args);
+    // Desktop calls have no timeout, so they wait for compacting to end instead of failing.
+    await dbGate.whenIdle();
+    return dbGate.track(channel, () => handler(event, ...args));
+  });
 };
+
+// While the database is being compacted, other work that could touch it is held back or refused.
+const dbGate = dbCompact.createDbGate();
+const DB_BUSY_MESSAGE = 'The database is being compacted. Try again in a few minutes.';
+// These never touch the database, or (compact-database) take the gate themselves.
+const DB_GATE_EXEMPT_CHANNELS = new Set([
+  'compact-database', 'show-message', 'show-message-box', 'show-input-dialog', 'is-server-mode'
+]);
 
 // Helper function to register IPC handlers and add them to the registry
 function registerIpcHandler(channel, handler) {
@@ -767,6 +781,17 @@ function startHttpServer(port = 5000, localhostOnly = false, options = {}) {
     } else {
       next();
     }
+  });
+
+  expressApp.use((req, res, next) => {
+    if (!/^\/(mcp|api)(\/|$)/i.test(req.path)) return next();
+    if (dbGate.active) {
+      res.set('Retry-After', '60');
+      return res.status(503).json({ error: DB_BUSY_MESSAGE });
+    }
+    // MCP GET requests can be long-lived event streams; only requests that do work are counted.
+    if (req.method === 'POST') res.once('close', dbGate.begin(`${req.path} request`));
+    next();
   });
 
   // JSON body parser for extension upload (large payloads for base64 file)
@@ -1411,7 +1436,12 @@ ${bridgeCode}
                 console.log('[WebSocket] Handler found for channel:', channel, 'Raw args:', args, 'Args length:', args?.length, 'Args type:', typeof args);
                 console.log('[WebSocket] Calling handler with flatArgs:', flatArgs, 'Length:', flatArgs.length);
               }
-              const result = await handler(mockEvent, ...flatArgs);
+              // Browser calls time out, so refuse them rather than run them after the caller gave up.
+              const gateExempt = DB_GATE_EXEMPT_CHANNELS.has(channel);
+              if (dbGate.active && !gateExempt) throw new Error(DB_BUSY_MESSAGE);
+              const result = gateExempt
+                ? await handler(mockEvent, ...flatArgs)
+                : await dbGate.track(channel, () => handler(mockEvent, ...flatArgs));
               
               // Convert ArrayBuffer to base64 for WebSocket transmission
               let serializedResult = result;
@@ -1817,7 +1847,7 @@ function recordExtensionInboxStatus(result, reason) {
 }
 
 async function runExtensionInboxImport(reason) {
-  if (extensionInboxImporting) {
+  if (extensionInboxImporting || dbGate.active) {
     return { imported: 0, failed: 0, skipped: 0, errors: [], busy: true };
   }
   extensionInboxImporting = true;
@@ -2840,6 +2870,7 @@ function readThumbnailColumn(filePath, { allowOversized = false } = {}) {
 }
 
 async function compressExistingThumbnailsInBackground(reason) {
+  await dbGate.whenIdle();
   if (isCompressingThumbnailsBackground || !db) return;
   isCompressingThumbnailsBackground = true;
   try {
@@ -3524,9 +3555,11 @@ if (!gotTheLock) {
   app.on('before-quit', (event) => {
     if (quitBackupFinished) return;
     event.preventDefault();
-    const quitWait = finishQuitBackups();
-    const quitTimeout = new Promise((resolve) => setTimeout(resolve, 120000));
-    Promise.race([quitWait, quitTimeout]).finally(() => {
+    // Let a running compact finish first; the time limit only covers the quit backups.
+    dbGate.whenIdle().then(() => {
+      const quitTimeout = new Promise((resolve) => setTimeout(resolve, 120000));
+      return Promise.race([finishQuitBackups(), quitTimeout]);
+    }).finally(() => {
       quitBackupFinished = true;
       app.quit();
     });
@@ -6894,14 +6927,14 @@ ipcMain.handle('get-print-stats', async (event, range) =>
   printStats.aggregatePrintStats(db, range || {})
 );
 ipcMain.handle('get-print-queue', async () => ({
-  board: printQueue.getQueueBoard(db),
+  ...printQueue.getQueueBoard(db),
   filaments: printQueue.filamentTotalsPerColumn(db)
 }));
 ipcMain.handle('start-print-from-queue', async (event, modelId, options) =>
   printQueue.startPrint(db, modelId, options || {})
 );
-ipcMain.handle('move-print-queue-status', async (event, modelId, status) =>
-  printQueue.moveToStatus(db, modelId, status)
+ipcMain.handle('set-print-queue-statuses', async (event, items) =>
+  printQueue.setStatuses(db, items)
 );
 
 // --- G-code / sliced files ---
@@ -7852,6 +7885,7 @@ async function writeScheduledBackupFile(folder) {
 }
 
 async function runScheduledDatabaseBackup(reason, options = {}) {
+  await dbGate.whenIdle();
   if (scheduledBackupRunning) return scheduledBackupRunning;
   scheduledBackupRunning = (async () => {
     const settings = readScheduledBackupSettings();
@@ -8064,6 +8098,36 @@ async function finishQuitBackups() {
     console.error('Error creating scheduled quit backup:', error);
   }
 }
+
+ipcMain.handle('get-database-space', async () => {
+  const info = dbCompact.readSpaceInfo(db);
+  return { ...info, suggestCompact: dbCompact.shouldSuggestCompact(info) };
+});
+
+// Work that runs outside IPC and HTTP calls, so the gate does not count it by itself.
+function databaseBusyReasons() {
+  return [
+    isGeneratingHashes && 'generating hashes',
+    isCompressingThumbnailsBackground && 'compressing thumbnails',
+    extensionInboxImporting && 'importing from the inbox',
+    scheduledBackupRunning && 'backing up'
+  ].filter(Boolean);
+}
+
+ipcMain.handle('compact-database', async () => {
+  try {
+    const result = await dbGate.runExclusive(async () => {
+      const dbPath = getDatabasePath();
+      await dbCompact.assertDiskSpace(dbPath, dbCompact.readSpaceInfo(db).usedBytes);
+      return dbCompact.runCompactWorker(dbPath, dbCompact.backupPathFor(dbPath));
+    }, { busyReasons: databaseBusyReasons });
+    console.log('[Compact] Database compacted:', JSON.stringify(result));
+    return { success: true, ...result };
+  } catch (error) {
+    console.error('[Compact] Failed:', error);
+    return { success: false, message: error.message || String(error) };
+  }
+});
 
 ipcMain.handle('run-scheduled-backup', async () => {
   return runScheduledDatabaseBackup('manual', { force: true });

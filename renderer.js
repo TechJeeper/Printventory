@@ -8325,6 +8325,7 @@ async function createServerMenuBar() {
       ]
     },
     { label: '---', action: null },
+    { label: 'Print Queue', action: () => window.PrintQueueUI?.openBoard() },
     { label: 'Filament Manager', action: () => {
       if (typeof window.openFilamentManager === 'function') {
         window.openFilamentManager();
@@ -8377,6 +8378,7 @@ async function createServerMenuBar() {
       const dialog = document.getElementById('backup-restore-dialog');
       if (dialog) {
         if (typeof window.loadScheduledBackupSettings === 'function') window.loadScheduledBackupSettings();
+        if (typeof window.loadDatabaseSpace === 'function') window.loadDatabaseSpace();
         dialog.showModal();
       } else {
         // Fallback: trigger the event which will open the dialog via the listener
@@ -10442,10 +10444,94 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  let compactingDatabase = false;
+
+  function formatDatabaseSize(bytes) {
+    const mb = bytes / (1024 * 1024);
+    return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb.toFixed(mb < 10 ? 1 : 0) + ' MB';
+  }
+
+  async function loadDatabaseSpace() {
+    if (compactingDatabase) return null;
+    const statusEl = document.getElementById('compact-database-status');
+    try {
+      const info = await window.electron.invoke('get-database-space');
+      if (statusEl && !compactingDatabase) {
+        statusEl.textContent = formatDatabaseSize(info.freeBytes) + ' of ' + formatDatabaseSize(info.totalBytes)
+          + ' can be recovered.' + (info.suggestCompact ? ' Compacting is recommended.' : '');
+      }
+      return info;
+    } catch (error) {
+      console.error('Failed to read database space:', error);
+      if (statusEl) statusEl.textContent = '';
+      return null;
+    }
+  }
+  window.loadDatabaseSpace = loadDatabaseSpace;
+
+  document.getElementById('backup-restore-dialog')?.addEventListener('cancel', (event) => {
+    if (compactingDatabase) event.preventDefault();
+  });
+
+  document.getElementById('compact-database-button')?.addEventListener('click', async () => {
+    if (compactingDatabase) return;
+    const dialog = document.getElementById('backup-restore-dialog');
+    const statusEl = document.getElementById('compact-database-status');
+    const answer = await window.electron.showMessage(
+      'Compact Database',
+      'Printventory will make a verified backup next to the database, then compact it. This can take several minutes on a large library, and you cannot use Printventory until it finishes. Continue?',
+      ['Compact', 'Cancel']
+    );
+    if (answer !== 'Compact' || compactingDatabase) return;
+    compactingDatabase = true;
+    const controls = [...dialog.querySelectorAll('button, input, select')].filter((el) => !el.disabled);
+    controls.forEach((el) => { el.disabled = true; });
+    if (statusEl) statusEl.textContent = 'Backing up and compacting. Keep Printventory open...';
+    let result;
+    try {
+      result = await window.electron.invoke('compact-database');
+    } catch (error) {
+      result = { success: false, message: error.message };
+    } finally {
+      compactingDatabase = false;
+      controls.forEach((el) => { el.disabled = false; });
+    }
+    await loadDatabaseSpace();
+    if (result && result.success) {
+      await window.electron.showMessage(
+        'Database compacted',
+        'The database went from ' + formatDatabaseSize(result.sizeBefore) + ' to ' + formatDatabaseSize(result.sizeAfter)
+          + '.\n\nThe backup (' + formatDatabaseSize(result.backupSize) + ') is at ' + result.backupPath
+          + '. You can delete it once you are happy with the result.'
+      );
+    } else {
+      await window.electron.showMessage('Could not compact the database', (result && result.message) || 'Unknown error');
+    }
+  });
+
+  // Offer to compact when a lot of space is free, at most once every 30 days.
+  setTimeout(async () => {
+    try {
+      if (typeof window.showToast !== 'function' || await window.electron.isServerMode()) return;
+      const lastOffer = Date.parse(await window.electron.getSetting('compactOfferLastAt') || '');
+      if (Date.now() - lastOffer < 30 * 24 * 60 * 60 * 1000) return;
+      const info = await loadDatabaseSpace();
+      if (!info || !info.suggestCompact) return;
+      await window.electron.saveSetting('compactOfferLastAt', new Date().toISOString());
+      window.showToast(formatDatabaseSize(info.freeBytes) + ' of your database file is unused space.', {
+        duration: 20000,
+        action: { label: 'Compact...', onClick: () => window._electronRealEventHandlers['open-backup-restore']() }
+      });
+    } catch (error) {
+      console.error('Compact offer failed:', error);
+    }
+  }, 15000);
+
   window._electronRealEventHandlers['open-backup-restore'] = function() {
     const dialog = document.getElementById('backup-restore-dialog');
     loadScheduledBackupSettings();
-    if (dialog) dialog.showModal();
+    loadDatabaseSpace();
+    if (dialog && !dialog.open) dialog.showModal();
   };
   if (window._electronPendingEvents['open-backup-restore']) {
     window._electronPendingEvents['open-backup-restore'].forEach((args) => {

@@ -8,6 +8,7 @@
   const DETAIL_IDS = ['model-details', 'bundle-details', 'multi-edit-panel'];
   const PROMOTED_TOOLS = new Set([
     'Filament Manager',
+    'Print Queue',
     'Printer Manager',
     'Parts Manager',
     'Tag Manager',

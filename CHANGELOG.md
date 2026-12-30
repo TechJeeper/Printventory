@@ -4,6 +4,20 @@ All notable changes contributed via pull request are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.8] - 2026-12-30
+
+### New
+- Compact Database in Backup/Restore gives unused space in the database file back to your drive, after making a verified backup. It shows how much can be recovered, and Printventory offers it when over 25% and at least 500 MB of the file is unused (#140).
+
+### Print workflow
+- Print Queue now has a toolbar button. In server mode it is also in the Tools menu and the mobile tools.
+- Multi-part projects (parts sharing a ZIP or parent model) are one card on the Print Queue board, with a thumbnail and progress such as "7/20 printed". Dragging the card moves all its parts, with Undo; expand it to move parts one at a time.
+- Print Queue CSV export has a project column and lists every part of a project, including unprinted ones.
+
+### Fixes
+- Searching or changing filters after opening a saved search no longer changes the saved search (#146).
+- The Docker image and server mode start again on x64 CPUs without AVX2; Electron is now unpacked without the native extractor that crashed there (#144).
+
 ## [3.0.7] - 2026-12-26
 
 ### Security

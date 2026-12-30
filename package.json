@@ -1,6 +1,6 @@
 {
   "name": "printventory",
-  "version": "3.0.7",
+  "version": "3.0.8",
   "description": "Printventory",
   "main": "main.js",
   "scripts": {
@@ -69,6 +69,7 @@
     "test:toast-lib": "node toast-lib.test.js",
     "test:brainstorm": "node path-display.test.js && node parent-safety.test.js && node dedup-ignores.test.js && node move-detect.test.js && node gcode-index.test.js && node filament-cost.test.js && node maintenance-notify.test.js && node inbox-upload-lib.test.js && node soft-delete.test.js && node print-stats.test.js && node print-queue.test.js && node undo-stack.test.js && node delete-model-file.test.js",
     "test:scheduled-backup": "node scheduled-backup.test.js",
+    "test:db-compact": "node db-compact.test.js",
     "test:support-logs": "node support-logs.test.js",
     "test:full": "playwright test full-app-e2e.spec.js",
     "test:dedup-stress": "node tests/dedup-stress-test.js",
@@ -257,6 +258,8 @@
       "folder-tree-lib.js",
       "scan-worker.js",
       "scheduled-backup.js",
+      "db-compact.js",
+      "db-compact-worker.js",
       "missing-thumbnails-query.js",
       "primary-thumbnails-query.js",
       "delete-model-file.js",

@@ -99,7 +99,9 @@
   }
 
   async function applySaved(s) {
-    const state = s.state || {};
+    // Copy: the live filters are edited in place, which would otherwise change
+    // the cached saved search (#146).
+    const state = JSON.parse(JSON.stringify(s.state || {}));
     if (state.multiFilterChips) window.multiFilterChips = state.multiFilterChips;
     if (state.multiFilterCombine) window.multiFilterCombine = state.multiFilterCombine;
     if (Array.isArray(state.searchBoolTokens)) window.searchBoolTokens = state.searchBoolTokens;

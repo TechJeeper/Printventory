@@ -156,7 +156,7 @@ contextBridge.exposeInMainWorld('electron', {
   getPrintStats: (range) => ipcRenderer.invoke('get-print-stats', range || {}),
   getPrintQueue: () => ipcRenderer.invoke('get-print-queue'),
   startPrintFromQueue: (modelId, options) => ipcRenderer.invoke('start-print-from-queue', modelId, options || {}),
-  movePrintQueueStatus: (modelId, status) => ipcRenderer.invoke('move-print-queue-status', modelId, status),
+  setPrintQueueStatuses: (items) => ipcRenderer.invoke('set-print-queue-statuses', items),
   listSlicedFiles: (modelId) => ipcRenderer.invoke('list-sliced-files', modelId),
   indexSlicedFiles: (modelId, modelPath) => ipcRenderer.invoke('index-sliced-files', modelId, modelPath),
   parseSlicedFile: (filePath) => ipcRenderer.invoke('parse-sliced-file', filePath),

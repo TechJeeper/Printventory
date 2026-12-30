@@ -8086,7 +8086,9 @@ dialog:not([open]) {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 12px;
+  gap: 6px;
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 10px 0;
   padding: 8px;
   background: transparent;
@@ -8100,7 +8102,9 @@ dialog:not([open]) {
   padding: 8px;
   margin-left: 0;
   margin-right: 0;
-  flex: 0 0 46px;
+  /* Shrink so the whole row fits the default sidebar width. */
+  flex: 0 1 46px;
+  min-width: 0;
   background: var(--surface-raised, #2a2a3c);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   border-radius: 10px;

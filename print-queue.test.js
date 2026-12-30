@@ -29,7 +29,12 @@ function createDb() {
       last_printed_at DATETIME,
       designer TEXT,
       rating INTEGER,
-      favorite INTEGER
+      favorite INTEGER,
+      parentModel TEXT,
+      bundleKey TEXT,
+      bundleLabel TEXT,
+      thumbnail TEXT,
+      deleted_at DATETIME
     )
   `).run();
   db.prepare(`
@@ -53,10 +58,91 @@ test('getQueueBoard groups by print_status', () => {
   db.prepare("INSERT INTO models (filePath, fileName, print_status) VALUES ('a.stl','a.stl','want')").run();
   db.prepare("INSERT INTO models (filePath, fileName, print_status) VALUES ('b.stl','b.stl','queued')").run();
   db.prepare("INSERT INTO models (filePath, fileName, print_status) VALUES ('c.stl','c.stl','printing')").run();
-  const board = printQueue.getQueueBoard(db);
+  const { board } = printQueue.getQueueBoard(db);
   assert.strictEqual(board.want.length, 1);
   assert.strictEqual(board.queued.length, 1);
   assert.strictEqual(board.printing.length, 1);
+  db.close();
+});
+
+function addPart(db, name, status, extra = {}) {
+  return Number(db.prepare(`
+    INSERT INTO models (filePath, fileName, print_status, parentModel, bundleKey, bundleLabel, deleted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(extra.filePath || name, name, status, extra.parentModel || null, extra.bundleKey || null,
+    extra.bundleLabel || null, extra.deletedAt || null).lastInsertRowid);
+}
+
+test('parts of a parent model become one card counting untouched siblings', () => {
+  const db = createDb();
+  addPart(db, 'a.stl', 'printed', { parentModel: 'Ärobot' });
+  addPart(db, 'b.stl', 'queued', { parentModel: 'ärobot ' });
+  addPart(db, 'c.stl', 'unprinted', { parentModel: 'Ärobot' });
+  addPart(db, 'gone.stl', 'queued', { parentModel: 'Ärobot', deletedAt: '2026-01-01' });
+  addPart(db, 'other1.stl', 'unprinted', { parentModel: 'Idle' });
+  addPart(db, 'other2.stl', 'unprinted', { parentModel: 'Idle' });
+  const { board, totals } = printQueue.getQueueBoard(db);
+  assert.strictEqual(board.queued.length, 1);
+  assert.strictEqual(board.printed.length, 0);
+  assert.strictEqual(board.queued[0].isProject, true);
+  assert.strictEqual(board.queued[0].parts.length, 3);
+  assert.strictEqual(board.queued[0].printedCount, 1);
+  assert.deepStrictEqual(totals, { want: 0, queued: 1, printing: 0, printed: 0, failed: 0 });
+  db.close();
+});
+
+test('archives group before parent models, and lone parts stay single cards', () => {
+  const db = createDb();
+  const zip = { bundleKey: 'zip:c:/kit.zip', bundleLabel: 'kit.zip', parentModel: 'Kit' };
+  addPart(db, 'x.stl', 'want', { ...zip, filePath: 'C:/kit.zip::x.stl' });
+  addPart(db, 'y.stl', 'unprinted', { ...zip, filePath: 'C:/kit.zip::y.stl' });
+  addPart(db, 'loose.stl', 'want', { parentModel: 'Kit' });
+  const { board } = printQueue.getQueueBoard(db);
+  assert.deepStrictEqual(board.want.map((c) => [c.label, c.isProject, c.parts.length]), [
+    ['kit.zip', true, 2],
+    ['loose.stl', false, 1]
+  ]);
+  db.close();
+});
+
+test('project sits in the column where its work is', () => {
+  const cases = [
+    [['printed', 'printed'], 'printed'],
+    [['printed', 'unprinted'], 'printed'],
+    [['printed', 'failed'], 'failed'],
+    [['failed', 'queued'], 'queued'],
+    [['queued', 'printing', 'want'], 'printing']
+  ];
+  for (const [statuses, expected] of cases) {
+    const db = createDb();
+    statuses.forEach((s, i) => addPart(db, `${i}.stl`, s, { parentModel: 'P' }));
+    const { board } = printQueue.getQueueBoard(db);
+    assert.strictEqual(board[expected].length, 1, statuses.join('+'));
+    db.close();
+  }
+});
+
+test('totals report every card when a column is capped', () => {
+  const db = createDb();
+  for (let i = 0; i < 5; i++) addPart(db, `${i}.stl`, 'want');
+  const { board, totals } = printQueue.getQueueBoard(db, { limitPerColumn: 2 });
+  assert.strictEqual(board.want.length, 2);
+  assert.strictEqual(totals.want, 5);
+  db.close();
+});
+
+test('setStatuses moves together, undoes, and rolls back on a bad item', () => {
+  const db = createDb();
+  const a = addPart(db, 'a.stl', 'printed');
+  const b = addPart(db, 'b.stl', 'unprinted');
+  const statuses = () => db.prepare('SELECT print_status FROM models ORDER BY id').pluck().all();
+  const { previous } = printQueue.setStatuses(db, [{ modelId: a, status: 'queued' }, { modelId: b, status: 'queued' }]);
+  assert.deepStrictEqual(statuses(), ['queued', 'queued']);
+  printQueue.setStatuses(db, previous);
+  assert.deepStrictEqual(statuses(), ['printed', 'unprinted']);
+  assert.throws(() => printQueue.setStatuses(db, [{ modelId: a, status: 'want' }, { modelId: 999, status: 'want' }]));
+  assert.throws(() => printQueue.setStatuses(db, [{ modelId: a, status: 'bogus' }]));
+  assert.deepStrictEqual(statuses(), ['printed', 'unprinted']);
   db.close();
 });
 

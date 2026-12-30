@@ -486,6 +486,7 @@
       'apply-tags-to-models': 120000,
       'get-tags-for-paths': 120000,
       'run-scheduled-backup': 600000,
+      'compact-database': 6 * 60 * 60 * 1000,
       'test-ai-config': 60000
     };
     var timeoutMs = heavyIpcChannels[channel] || 30000;
@@ -729,7 +730,7 @@
     'getPrintStats': 'get-print-stats',
     'getPrintQueue': 'get-print-queue',
     'startPrintFromQueue': 'start-print-from-queue',
-    'movePrintQueueStatus': 'move-print-queue-status',
+    'setPrintQueueStatuses': 'set-print-queue-statuses',
     'listSlicedFiles': 'list-sliced-files',
     'indexSlicedFiles': 'index-sliced-files',
     'parseSlicedFile': 'parse-sliced-file',
