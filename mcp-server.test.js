@@ -112,6 +112,14 @@ test('buildMcpClientConfig uses streamable HTTP url', () => {
   assert.strictEqual(cfg.mcpServers.printventory.url, 'http://127.0.0.1:5000/mcp');
 });
 
+test('buildMcpClientConfig adds the API token only when given', () => {
+  const url = 'http://nas:5000/mcp';
+  assert.deepStrictEqual(buildMcpClientConfig(url, 'abc').mcpServers.printventory, {
+    url, headers: { Authorization: 'Bearer abc' }
+  });
+  assert.deepStrictEqual(buildMcpClientConfig(url).mcpServers.printventory, { url });
+});
+
 test('toDataUrl accepts data URLs and raw base64', () => {
   assert.strictEqual(toDataUrl('data:image/png;base64,abc'), 'data:image/png;base64,abc');
   assert.ok(toDataUrl('iVBORw0KGgo').startsWith('data:image/png;base64,'));

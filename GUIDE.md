@@ -224,6 +224,7 @@ When a scan finds **two or more** STL/3MF files in the same folder or inside the
 - Experimental: by using MCP Server you assume the risk; it may change, break, or expose library data to clients that can reach the endpoint
 - Desktop: enable a localhost MCP listener while Printventory is running (Tools → MCP Server, under Browser Extension)
 - Docker/Server: MCP is always available at `http://<host>:5000/mcp` — the same settings dialog shows the URL and client config
+- If the server has a password (Settings → Password & API Token), MCP clients need an API token or that password
 - Agents can search the library, read model details (including on-disk `filePath`), update metadata, and set thumbnails with a PNG or JPEG
 
 ## Tips

@@ -1352,7 +1352,7 @@
               <button type="button" id="choose-extension-inbox-directory">Choose folder</button>
               <button type="button" id="import-extension-inbox-now">Import now</button>
             </div>
-            <p class="setting-description">Optional override. Printventory always also checks <code>Downloads/PrintventoryInbox</code>, <code>Downloads/Printventory/PrintventoryInbox</code> (extension folder pick), <code>Documents/Printventory/PrintventoryInbox</code>, and <code>PrintventoryInbox</code> next to <code>printventory.db</code>.</p>
+            <p class="setting-description">Optional override. Printventory always also checks <code>Downloads/PrintventoryInbox</code>, <code>Downloads/Printventory/PrintventoryInbox</code> (extension folder pick), <code>Documents/Printventory/PrintventoryInbox</code>, and <code>PrintventoryInbox</code> next to <code>printventory.db</code>. On macOS, Documents is only checked when you click Import now.</p>
             <p class="setting-description" id="extension-inbox-last-status"></p>
           </div>
           <p class="setting-description" style="margin-top: 12px; font-weight: 500;">Path mapping (optional, Docker/NAS)</p>
@@ -1506,6 +1506,49 @@
         <div class="dialog-buttons">
           <button type="button" id="save-https-settings" onclick="if(typeof window.saveHttpsSettingsFromDialog==='function')window.saveHttpsSettingsFromDialog()">Save and apply</button>
           <button type="button" id="cancel-https-settings" onclick="document.getElementById('https-settings-dialog')?.close()">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="server-auth-dialog" class="modal">
+      <form method="dialog">
+        <h3>Password &amp; API Token</h3>
+        <p id="server-auth-status" class="setting-description"></p>
+        <p id="server-auth-http-warning" class="warning-text" hidden>This page is not using HTTPS, so the password can be read by others on the network. Turn on HTTPS under Tools → MCP Server → HTTPS / SSL.</p>
+        <div class="settings-group">
+          <div id="server-auth-password-fields">
+            <div class="form-group" id="server-auth-current-group">
+              <label for="server-auth-current">Current password</label>
+              <input type="password" id="server-auth-current" autocomplete="current-password">
+            </div>
+            <div class="form-group">
+              <label for="server-auth-new">New password</label>
+              <input type="password" id="server-auth-new" autocomplete="new-password">
+            </div>
+            <div class="form-group">
+              <label for="server-auth-confirm">Confirm new password</label>
+              <input type="password" id="server-auth-confirm" autocomplete="new-password">
+              <p class="setting-description">Changing the password signs out every other browser. If you forget it, set <code>PRINTVENTORY_PASSWORD</code> on the server to override it.</p>
+              <div class="dialog-buttons mcp-inline-actions">
+                <button type="button" id="server-auth-save">Save password</button>
+                <button type="button" id="server-auth-disable">Turn off password</button>
+              </div>
+            </div>
+          </div>
+          <div id="server-auth-token-fields" class="form-group">
+            <label for="server-auth-token">API token</label>
+            <p class="setting-description">MCP clients and scripts send this as <code>Authorization: Bearer &lt;token&gt;</code> or <code>X-API-Key: &lt;token&gt;</code>. It gives full access to the library.</p>
+            <input type="text" id="server-auth-token" readonly hidden>
+            <p id="server-auth-token-note" class="setting-description"></p>
+            <div class="dialog-buttons mcp-inline-actions">
+              <button type="button" id="server-auth-token-create">Create token</button>
+              <button type="button" id="server-auth-token-copy" hidden>Copy MCP config</button>
+              <button type="button" id="server-auth-token-revoke">Revoke token</button>
+            </div>
+          </div>
+          <p id="server-auth-error" class="warning-text" role="alert" hidden></p>
+        </div>
+        <div class="dialog-buttons">
+          <button type="button" id="server-auth-close">Close</button>
         </div>
       </form>
     </dialog>

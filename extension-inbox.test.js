@@ -77,6 +77,13 @@ function memFs(files) {
     assert.ok(custom.replace(/\\/g, '/').endsWith('/Docs/Printventory/PrintventoryInbox'));
   });
 
+  await test('macOS only checks the Documents inbox on a manual import', () => {
+    assert.strictEqual(inbox.shouldCheckDocumentsInbox('darwin', 'startup'), false);
+    assert.strictEqual(inbox.shouldCheckDocumentsInbox('darwin', 'interval'), false);
+    assert.strictEqual(inbox.shouldCheckDocumentsInbox('darwin', 'manual'), true);
+    assert.strictEqual(inbox.shouldCheckDocumentsInbox('win32', 'startup'), true);
+  });
+
   await test('downloads Printventory inbox is pickable extension default', () => {
     const dir = inbox.downloadsPrintventoryInboxDirectory('/home/sam');
     assert.ok(dir.replace(/\\/g, '/').endsWith('/Downloads/Printventory/PrintventoryInbox'));

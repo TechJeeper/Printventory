@@ -1,6 +1,6 @@
 {
   "name": "printventory",
-  "version": "3.0.8",
+  "version": "3.0.9",
   "description": "Printventory",
   "main": "main.js",
   "scripts": {
@@ -41,6 +41,7 @@
     "test:thumb-worker": "node missing-thumbnails-query.test.js && node primary-thumbnails-query.test.js && node flatten-3mf-stl.test.js && node thumbnail-worker.test.js && node thumbnail-skip.test.js",
     "test:slicer-detect": "node slicer-detect.test.js",
     "test:slicer-launch": "node slicer-launch.test.js",
+    "test:server-auth": "node server-auth.test.js",
     "test:slicer-protocol": "node slicer-protocol.test.js",
     "test:helper-bundle": "node helper/install-bundle.test.js",
     "test:scan-skip": "node scan-skip.test.js",
@@ -279,6 +280,8 @@
       "vendor/**/*",
       "server-bridge.js",
       "server-tls.js",
+      "server-auth.js",
+      "login.html",
       "extension-inbox.js",
       "inbox-upload-lib.js",
       "inbox-upload.js",

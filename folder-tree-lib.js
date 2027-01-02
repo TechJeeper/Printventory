@@ -243,12 +243,14 @@ function serializeNode(node) {
 
 /**
  * @param {string[]} filePaths
- * @param {{ stlHome?: string, roots?: string[] }} [options]
+ * @param {{ stlHome?: string, roots?: string[], scans?: string[] }} [options]
+ *   roots are STL Home directories, scans are directories the user has scanned.
+ *   A directory inside another one is only listed under its parent, never as a second root.
  * @returns {{ roots: object[] }}
  */
 function buildFolderForest(filePaths, options = {}) {
   const stlHome = normalizeDir(options.stlHome);
-  const knownRoots = [];
+  let knownRoots = [];
   const seenRoot = new Set();
   const addRoot = (value) => {
     const n = normalizeDir(value);
@@ -260,6 +262,11 @@ function buildFolderForest(filePaths, options = {}) {
   };
   addRoot(stlHome);
   for (const r of options.roots || []) addRoot(r);
+  const homeCount = knownRoots.length;
+  for (const s of options.scans || []) addRoot(s);
+  const homeRoots = new Set(knownRoots.slice(0, homeCount));
+  const insideAnother = (root, others) => others.some((other) => other !== root && pathIsUnder(root, other));
+  knownRoots = knownRoots.filter((root, _i, all) => !insideAnother(root, all));
 
   const nodes = new Map();
   const nodeKey = (p) => normalizeDir(p).toLowerCase();
@@ -306,6 +313,8 @@ function buildFolderForest(filePaths, options = {}) {
 
   if (orphanDirs.length) {
     for (const inferred of inferOrphanRoots(orphanDirs)) addRoot(inferred);
+    // An inferred parent is a guess, so it may absorb a scanned folder but never STL Home.
+    knownRoots = knownRoots.filter((root, _i, all) => homeRoots.has(root) || !insideAnother(root, all));
   }
 
   const forest = [];
@@ -322,6 +331,8 @@ function buildFolderForest(filePaths, options = {}) {
 
   for (const node of nodes.values()) {
     if (used.has(nodeKey(node.path))) continue;
+    // normalizeDir('/') is '', so pathIsUnder below cannot see '/' as an ancestor of the roots.
+    if (node.path === '/' && knownRoots.some((root) => groupKey(root) === '/')) continue;
     if (knownRoots.some((root) => pathIsUnder(root, node.path) && nodeKey(root) !== nodeKey(node.path))) continue;
     if (matchLongestRoot(node.path.split('::')[0], knownRoots)) continue;
     if (node.count < 1) continue;

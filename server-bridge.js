@@ -306,6 +306,19 @@
     });
   }
   
+  // A refused or dropped socket looks the same whether the server is down or we are signed out, so ask.
+  function redirectIfSignedOut() {
+    fetch('/api/auth/status', { cache: 'no-store' })
+      .then(function(response) { return response.json(); })
+      .then(function(status) {
+        if (status && status.enabled && status.authenticated === false) {
+          const here = window.location.pathname + window.location.search;
+          window.location.replace('/login?next=' + encodeURIComponent(here));
+        }
+      })
+      .catch(function() { /* server unreachable: the reconnect loop handles it */ });
+  }
+
   function connect() {
     try {
       // Avoid stacking sockets: concurrent makeIpcCall used to overwrite `ws` while CONNECTING,
@@ -421,6 +434,7 @@
         if (ws === socket) {
           connectInFlight = false;
           ws = null;
+          redirectIfSignedOut();
           // Allow future whenConnected() callers to wait for reconnect
           if (!connectionReadyResolve) {
             resetConnectionReady();

@@ -4,6 +4,20 @@ All notable changes contributed via pull request are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.9] - 2027-01-01
+
+### New
+- Server and Docker mode can require a password, set in Settings → Password & API Token or with `PRINTVENTORY_PASSWORD`. It is off by default. MCP clients and scripts use an API token or the password, and the slicer helper must be installed again to work with a password.
+
+### Fixes
+- Scanning a subfolder of STL Home or of another scanned folder no longer lists that subfolder a second time at the top of the Folders view.
+- The Folders view no longer shows an extra `/` entry on macOS, Linux and Docker.
+- macOS no longer shows the Background Activity alert on every launch when scheduled backups are on. The backup task is only registered again when its schedule or the app location changes.
+- macOS no longer asks for access to Documents at launch for the Browser Extension inbox. Documents is now only checked when you click Import now; to have a folder there checked automatically, set it as the inbox directory.
+
+### Security
+- Other websites can no longer open a WebSocket to Printventory. If the web UI cannot connect behind a reverse proxy, forward the `Host` header or set `PRINTVENTORY_ALLOWED_ORIGINS`.
+
 ## [3.0.8] - 2026-12-30
 
 ### New

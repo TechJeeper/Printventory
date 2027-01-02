@@ -74,6 +74,19 @@ services:
       # port in `ports:` above. PRINTVENTORY_ENV_OVERRIDES_SETTINGS=1 makes this win every start.
       # - PRINTVENTORY_PORT=5001
       #
+      # --- Password (optional) ---
+      # Without one, anyone who can reach the port has full control. Can also be set in the UI
+      # (Settings → Password & API Token); these variables override it. Use HTTPS with it.
+      # - PRINTVENTORY_PASSWORD=change-me
+      # Or read it from a mounted file / Docker secret:
+      # - PRINTVENTORY_PASSWORD_FILE=/run/secrets/printventory_password
+      # Token for MCP clients and scripts (16+ characters):
+      # - PRINTVENTORY_API_TOKEN=a-long-random-string
+      # Behind a reverse proxy that does not forward the Host header:
+      # - PRINTVENTORY_ALLOWED_ORIGINS=https://printventory.example.com
+      # Behind a proxy that sets X-Forwarded-For:
+      # - PRINTVENTORY_TRUST_PROXY=1
+      #
       # --- HTTPS (optional): TLS terminates in Printventory (no reverse proxy required) ---
       # Preferred: open Settings → HTTPS / SSL in the UI (custom PEM paths, Let's Encrypt, or self-signed).
       # Settings persist in ./data. Let's Encrypt also needs ports 80:80 published.

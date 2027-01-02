@@ -29,6 +29,14 @@ function documentsInboxDirectory(options) {
   return path.join(documentsPrintventoryDirectory(options), INBOX_FOLDER_NAME);
 }
 
+/**
+ * macOS asks for permission when an app reads Documents. The extension writes to
+ * Downloads, so there only an import the user starts looks in Documents.
+ */
+function shouldCheckDocumentsInbox(platform, reason) {
+  return platform !== 'darwin' || reason === 'manual';
+}
+
 /** Pickable extension default: Downloads/Printventory/PrintventoryInbox */
 function downloadsPrintventoryInboxDirectory(homedir) {
   return path.join(homedir || os.homedir(), 'Downloads', 'Printventory', INBOX_FOLDER_NAME);
@@ -239,6 +247,7 @@ module.exports = {
   defaultInboxDirectory,
   documentsPrintventoryDirectory,
   documentsInboxDirectory,
+  shouldCheckDocumentsInbox,
   downloadsPrintventoryInboxDirectory,
   resolveInboxDirectory,
   inboxDirectoryBesideDatabase,

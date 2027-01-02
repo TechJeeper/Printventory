@@ -142,6 +142,61 @@ test('case-insensitive matching against STL Home', () => {
   assert.strictEqual(forest.roots[0].count, 1);
 });
 
+test('scanning a subfolder of STL Home does not add a second root', () => {
+  const files = ['/Volumes/nas/STL/Dryads/a.stl', '/Volumes/nas/STL/Other/b.stl'];
+  const forest = buildFolderForest(files, {
+    stlHome: '/Volumes/nas/STL',
+    roots: ['/Volumes/nas/STL'],
+    scans: ['/Volumes/nas/STL/Dryads/']
+  });
+  assert.deepStrictEqual(forest.roots.map((r) => r.label), ['STL Home']);
+  assert.strictEqual(findNode(forest.roots, '/Volumes/nas/STL/Dryads').count, 1);
+});
+
+test('last scan outside STL Home is still its own root', () => {
+  const forest = buildFolderForest([
+    'C:/Models/a.stl',
+    'C:/Models-old/b.stl'
+  ], { stlHome: 'C:/Models', scans: ['C:\\Models-old'] });
+  assert.deepStrictEqual(forest.roots.map((r) => r.path).sort(), ['C:/Models', 'C:/Models-old']);
+});
+
+test('scanned subfolder nests under its scanned parent without STL Home, in any order', () => {
+  const files = ['C:\\Models\\a.stl', 'C:\\Models\\Sub\\b.stl', 'C:\\Models\\Sub\\Deep\\c.stl'];
+  for (const scans of [
+    ['C:\\Models', 'C:\\Models\\Sub'],
+    ['C:\\Models\\Sub', 'C:\\Models'],
+    ['C:\\Models\\Sub\\Deep', 'C:\\models\\sub', 'C:\\Models\\'],
+    // Parent scan never recorded (older library): inferred from the models themselves.
+    ['C:\\Models\\Sub']
+  ]) {
+    const forest = buildFolderForest(files, { stlHome: 'D:/Home', scans });
+    assert.deepStrictEqual(forest.roots.map((r) => r.path), ['C:/Models'], scans.join(','));
+    assert.strictEqual(forest.roots[0].count, 3);
+    assert.strictEqual(findNode(forest.roots, 'C:/Models/Sub').count, 2);
+  }
+});
+
+test('sibling scans stay separate roots', () => {
+  const forest = buildFolderForest(['C:/Lib/A/a.stl', 'C:/Lib/B/b.stl'], { scans: ['C:/Lib/A', 'C:/Lib/B'] });
+  assert.deepStrictEqual(forest.roots.map((r) => r.path), ['C:/Lib/A', 'C:/Lib/B']);
+});
+
+test('an inferred parent does not hide STL Home', () => {
+  const forest = buildFolderForest([
+    'C:/Users/me/STL/a.stl', 'C:/Users/me/Downloads/b.stl', 'C:/Users/me/Desktop/c.stl'
+  ], { stlHome: 'C:/Users/me/STL' });
+  assert.ok(forest.roots.some((r) => r.label === 'STL Home'));
+});
+
+test('does not emit a "/" root above POSIX library roots', () => {
+  const forest = buildFolderForest([
+    '/Volumes/nas/STL/a.stl',
+    '/Users/me/3D Prints/b.stl'
+  ], { stlHome: '/Volumes/nas/STL' });
+  assert.deepStrictEqual(forest.roots.map((r) => r.path), ['/Users/me/3D Prints', '/Volumes/nas/STL']);
+});
+
 if (process.exitCode) {
   process.exit(process.exitCode);
 }

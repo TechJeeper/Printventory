@@ -754,12 +754,12 @@ function clampLimit(value, fallback, max) {
   return Math.min(n, max);
 }
 
-function buildMcpClientConfig(url) {
+function buildMcpClientConfig(url, token) {
+  const server = { url };
+  if (token) server.headers = { Authorization: `Bearer ${token}` };
   return {
     mcpServers: {
-      printventory: {
-        url
-      }
+      printventory: server
     }
   };
 }

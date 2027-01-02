@@ -34,6 +34,15 @@ test('open URL round-trips files, origin, and slicer path', () => {
   ]);
 });
 
+test('a download ticket round-trips and is absent by default', () => {
+  const request = { origin: 'http://nas:5000', slicerName: 'Orca', slicerPath: '/usr/bin/orca', filePaths: ['/a.stl'] };
+  const withTicket = protocol.buildPrintventoryOpenUrl(Object.assign({ ticket: 'abc_-1' }, request));
+  assert.strictEqual(protocol.parsePrintventoryProtocolUrl(withTicket).ticket, 'abc_-1');
+  const without = protocol.buildPrintventoryOpenUrl(request);
+  assert.ok(!without.includes('ticket'));
+  assert.strictEqual(protocol.parsePrintventoryProtocolUrl(without).ticket, '');
+});
+
 test('quoted protocol arguments still parse', () => {
   const href = protocol.buildPrintventoryOpenUrl({
     origin: 'http://127.0.0.1:5000',

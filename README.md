@@ -120,9 +120,24 @@ http://192.168.1.100:5000
     - Network shares must be mounted into the container (see [Docker Deployment](#docker-deployment-linux-server-mode))
 - **Network Access**: The server listens on all network interfaces (0.0.0.0) on port 5000
 - **Firewall**: You may need to allow Printventory through your firewall to access it from other devices
-- **Network Security**: Server Mode is designed for local network use. For production deployments, consider additional security measures
+- **Network Security**: Server Mode is designed for local network use and has no password by default. See [Password Protection](#password-protection)
 - **HTTPS / SSL**: Open **Settings → HTTPS / SSL** to use custom PEM files, a self-signed LAN certificate, or Let's Encrypt (public DNS + inbound port 80). In server/Docker mode you can also set the **listen port** (default 5000; `https://` and `wss://` on that port). `PRINTVENTORY_PORT` seeds the port when unset. `PRINTVENTORY_TLS_*` environment variables override the certificate UI. Reverse proxies should leave in-app TLS off and upgrade WebSockets.
 - **STL Home Setting**: The STL Home setting follows the same path format rules as regular scanning. See the [STL Home Setting](#stl-home-setting-server-mode) section below for details on automatic and periodic scanning.
+
+### Password Protection
+
+By default anyone who can reach the port has full control of the library. To require a sign-in, set a password in **Settings → Password & API Token**, or with an environment variable:
+
+- `PRINTVENTORY_PASSWORD`, or `PRINTVENTORY_PASSWORD_FILE` with the path of a file holding it (Docker secrets). This overrides a password saved in the UI, so it is also how to get back in if you forget it.
+- `PRINTVENTORY_API_TOKEN` (or `PRINTVENTORY_API_TOKEN_FILE`), at least 16 characters, for MCP clients and scripts. You can create one in the UI instead. Send it as `Authorization: Bearer <token>` or `X-API-Key: <token>`.
+
+There is one shared password; everyone who signs in has full access. Things to know:
+
+- **Use HTTPS.** Over plain HTTP the password can be read by others on the network.
+- **MCP clients** need the API token once a password is set. Clients that only support a user name and password can use HTTP Basic sign-in with the server password and any user name. Prefer the token: you can revoke it without changing the password.
+- **Slicer helper:** download and install it again from Slicer Settings after upgrading. Older copies cannot download from a server with a password.
+- **Older browser extensions** that upload over HTTP do not work with a password. The current one uses the Downloads inbox and is unaffected.
+- **Reverse proxies:** the web UI only accepts WebSocket connections from its own address, with or without a password. If it cannot connect behind a proxy, forward the original `Host` header, or set `PRINTVENTORY_ALLOWED_ORIGINS=https://printventory.example.com`. Set `PRINTVENTORY_TRUST_PROXY=1` if the proxy sets `X-Forwarded-For`, so failed sign-ins are limited per visitor. Do not set it otherwise.
 
 ### Use Cases
 
@@ -215,6 +230,8 @@ The MCP endpoint is always available while the server is running — there is no
 ```
 http://<your-host>:5000/mcp
 ```
+
+If the server has a password, clients must also send an API token or that password. See [Password Protection](#password-protection).
 
 ### Tools
 
@@ -476,6 +493,10 @@ services:
       # - PRINTVENTORY_TLS_KEY=/certs/privkey.pem
       # - PRINTVENTORY_TLS_CA=/certs/chain.pem
 
+      # Require a password (and a token for MCP clients). Off when unset.
+      # - PRINTVENTORY_PASSWORD=change-me
+      # - PRINTVENTORY_API_TOKEN=a-long-random-string
+
       # NVIDIA (only when using a host GPU — see section below)
       # - NVIDIA_VISIBLE_DEVICES=all
       # - NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility
@@ -520,6 +541,10 @@ docker compose up -d
 | `PRINTVENTORY_MAX_OLD_SPACE_MB` | V8 heap size in MB. Defaults scale from the container memory limit; raise if logs show `OOM error in V8: Zone Allocation failed`. |
 | `PRINTVENTORY_DB_PATH` | Optional override for the SQLite DB path inside the container. |
 | `PRINTVENTORY_TLS_CERT` / `PRINTVENTORY_TLS_KEY` / `PRINTVENTORY_TLS_CA` | Ops override for in-container HTTPS (wins over **Settings → HTTPS / SSL**). Browser uses `https://` and `wss://`. If you terminate TLS at Traefik/Caddy/nginx instead, leave these unset, leave the UI on Off, and configure WebSocket upgrade on the proxy. |
+| `PRINTVENTORY_PASSWORD` / `PRINTVENTORY_PASSWORD_FILE` | Require this password (or the one in the file). Overrides the one saved in the UI. See [Password Protection](#password-protection). |
+| `PRINTVENTORY_API_TOKEN` / `PRINTVENTORY_API_TOKEN_FILE` | Token for MCP clients and scripts when a password is set (16+ characters). |
+| `PRINTVENTORY_ALLOWED_ORIGINS` | Extra web addresses allowed to open the UI's WebSocket, for proxies that do not forward `Host`. Comma separated. |
+| `PRINTVENTORY_TRUST_PROXY` | Set to `1` to take visitor addresses from `X-Forwarded-For`. Only behind a proxy that sets it. |
 | `NVIDIA_VISIBLE_DEVICES` | Which GPUs the container can see (`all` or a device index). |
 | `NVIDIA_DRIVER_CAPABILITIES` | Must include **`graphics`** for WebGL (`graphics,compute,utility`). `compute,utility` alone is enough for `nvidia-smi` but not Chromium. |
 

@@ -27,6 +27,7 @@ const {
   PRIMARY_THUMBNAIL_BATCH_LIMIT
 } = require('./primary-thumbnails-query');
 const serverTls = require('./server-tls');
+const { createServerAuth, isAllowedOrigin, parseAllowedOrigins, WS_CLOSE_UNAUTHORIZED } = require('./server-auth');
 const extensionInbox = require('./extension-inbox');
 const inboxUploadLib = require('./inbox-upload-lib');
 const { detectInstalledSlicers } = require('./slicer-detect');
@@ -408,6 +409,25 @@ let electronUiPort = null;
 let wss = null; // WebSocket server
 let wsClients = null; // WebSocket clients Set
 let letsEncryptRenewInFlight = false;
+let serverAuth = null; // Password / API token protection, server mode only
+
+/** Throws when a configured secret cannot be read, so the server never starts unprotected by mistake. */
+function getServerAuth() {
+  if (!isServerMode) return null;
+  if (!serverAuth) {
+    serverAuth = createServerAuth({
+      filePath: path.join(path.dirname(getDatabasePath()), 'server-auth.json'),
+      loginPagePath: path.join(__dirname, 'login.html')
+    });
+    serverAuth.onRevoked((sessionId) => {
+      (wsClients || []).forEach((ws) => {
+        if (sessionId === null || ws.authSession?.id === sessionId) ws.close(WS_CLOSE_UNAUTHORIZED, 'Signed out');
+      });
+    });
+    serverAuth.logStartupState();
+  }
+  return serverAuth;
+}
 
 // Store pending context menu actions for server mode (browser access)
 const pendingContextMenus = new Map();
@@ -769,12 +789,13 @@ function startHttpServer(port = 5000, localhostOnly = false, options = {}) {
   const PORT = typeof port === 'number' ? port : parseInt(port, 10) || 5000;
   const HOST = localhostOnly ? '127.0.0.1' : '0.0.0.0';
   const forcePlainHttp = !!(options && options.forcePlainHttp);
+  const auth = getServerAuth();
 
   // Enable CORS for remote access
   expressApp.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*');
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID');
+    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-API-Key, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID');
     res.header('Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version');
     if (req.method === 'OPTIONS') {
       res.sendStatus(200);
@@ -782,6 +803,9 @@ function startHttpServer(port = 5000, localhostOnly = false, options = {}) {
       next();
     }
   });
+
+  // Before every route and body parser: nothing below is reachable without signing in.
+  if (auth) auth.register(expressApp);
 
   expressApp.use((req, res, next) => {
     if (!/^\/(mcp|api)(\/|$)/i.test(req.path)) return next();
@@ -806,7 +830,8 @@ function startHttpServer(port = 5000, localhostOnly = false, options = {}) {
 
   /** Inject server-bridge before the first app script (same order as static index.html). */
   function injectBridgeIntoIndexHtml(htmlData, bridgeCode, bridgeReadError) {
-    const bridgeScript = bridgeReadError
+    const authFlag = auth && auth.isEnabled() ? '<script>window.PRINTVENTORY_AUTH_ENABLED = true;</script>\n' : '';
+    const bridgeScript = authFlag + (bridgeReadError
       ? '<script src="/server-bridge.js"></script>'
       : `<script>
 // Server bridge initialization
@@ -821,7 +846,7 @@ ${bridgeCode}
     console.warn('[Bridge] Created fallback window.electron object');
   }
 }
-</script>`;
+</script>`);
     const appScriptRegex = /(<script(?:\s+type=["']module["'])?\s+src=["'](?:search|renderer|slicer|preview|guide)\.js["'][^>]*>)/i;
     if (appScriptRegex.test(htmlData)) {
       return htmlData.replace(appScriptRegex, `${bridgeScript}\n$1`);
@@ -1271,12 +1296,30 @@ ${bridgeCode}
   });
 
   // Create WebSocket server for IPC bridge
-  wss = new WebSocket.Server({ server: httpServer });
+  const allowedWsOrigins = parseAllowedOrigins(process.env.PRINTVENTORY_ALLOWED_ORIGINS);
+  wss = new WebSocket.Server({
+    server: httpServer,
+    // Browsers let any website open a WebSocket to a LAN address, so check where it came from.
+    verifyClient: ({ req }, done) => {
+      const verdict = auth
+        ? auth.checkUpgrade(req)
+        : { ok: isAllowedOrigin(req, allowedWsOrigins), status: 403 };
+      if (!verdict.ok) {
+        if (verdict.status === 403) {
+          console.warn('[WebSocket] Refused connection from origin', req.headers.origin, '- behind a proxy, forward the Host header or set PRINTVENTORY_ALLOWED_ORIGINS');
+        }
+        return done(false, verdict.status);
+      }
+      req.authSession = verdict.session;
+      done(true);
+    }
+  });
   const pendingRequests = new Map();
   wsClients = new Set(); // Track all connected clients
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     console.log('WebSocket client connected');
+    ws.authSession = req.authSession || null;
     wsClients.add(ws);
 
     // Bound concurrent IPC work per client. Unbounded Promise.all-style floods
@@ -1306,6 +1349,10 @@ ${bridgeCode}
     }
 
     ws.on('message', async (message) => {
+      if (ws.authSession && ws.authSession.expiresAt <= Date.now()) {
+        ws.close(WS_CLOSE_UNAUTHORIZED, 'Session expired');
+        return;
+      }
       let parsed;
       try {
         parsed = JSON.parse(message.toString());
@@ -1822,9 +1869,11 @@ function ensureDocumentsExtensionInbox() {
   return inboxDir;
 }
 
-function getExtensionInboxDirectories() {
+function getExtensionInboxDirectories(reason) {
   const custom = (getSettingValueOr('extensionInboxDirectory', '') || '').trim();
-  const documentsInbox = ensureDocumentsExtensionInbox();
+  const documentsInbox = extensionInbox.shouldCheckDocumentsInbox(process.platform, reason)
+    ? ensureDocumentsExtensionInbox()
+    : null;
   return extensionInbox.uniqueInboxDirectories([
     custom || null,
     extensionInbox.defaultInboxDirectory(),
@@ -1853,7 +1902,7 @@ async function runExtensionInboxImport(reason) {
   extensionInboxImporting = true;
   try {
     const result = await extensionInbox.importInboxMany({
-      inboxDirs: getExtensionInboxDirectories(),
+      inboxDirs: getExtensionInboxDirectories(reason),
       saveModel
     });
     if (result.imported || result.failed || reason === 'manual' || reason === 'startup') {
@@ -1978,6 +2027,7 @@ function getMcpConnectionInfo() {
   const port = getHttpServerListenPort() || getConfiguredHttpPort();
   const enabled = isServerMode || getSettingValueOr('enableMcpServer', '0') === '1';
   const running = isServerMode ? !!httpServer : (!!httpServer && enabled);
+  const authRequired = !!getServerAuth()?.isEnabled();
   const lanAddresses = isServerMode ? collectLanAddresses() : [];
   const scheme = resolveAppTls().options ? 'https' : 'http';
   const localUrl = `${scheme}://127.0.0.1:${port}/mcp`;
@@ -1994,7 +2044,11 @@ function getMcpConnectionInfo() {
     port,
     url: primaryUrl,
     urls,
-    clientConfig: buildMcpClientConfig(isServerMode ? `${scheme}://<server-host>:${port}/mcp` : localUrl),
+    authRequired,
+    clientConfig: buildMcpClientConfig(
+      isServerMode ? `${scheme}://<server-host>:${port}/mcp` : localUrl,
+      authRequired ? '<your API token>' : ''
+    ),
     tools: listToolDefinitions().map((t) => t.name),
     serverName: MCP_SERVER_NAME
   };
@@ -3449,7 +3503,7 @@ if (!gotTheLock) {
         try {
           await startHttpServer(getAppListenPort(), false); // Full server mode - listen on all interfaces
         } catch (err) {
-          console.error('Server mode: failed to bind:', err.message);
+          console.error('Server mode: failed to start:', err.message);
           process.exit(1);
         }
         setImmediate(() => {
@@ -7971,6 +8025,18 @@ async function syncMacScheduledBackupTask(enable, frequency, time) {
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   const domainTarget = uid == null ? null : `gui/${uid}`;
   const serviceTarget = uid == null ? null : `gui/${uid}/${scheduledBackup.LAUNCH_AGENT_LABEL}`;
+  const plist = enable
+    ? scheduledBackup.launchAgentPlist({ exePath: process.execPath, frequency, time })
+    : null;
+  if (enable) {
+    if (scheduledBackup.isTemporaryMacAppPath(process.execPath)) {
+      throw new Error('Move Printventory to the Applications folder so backups can run while it is closed.');
+    }
+    // macOS shows a "Background Activity" alert on every registration, and loads
+    // an existing agent by itself at login, so only register when something changed.
+    const current = await fs.promises.readFile(plistPath, 'utf8').catch(() => null);
+    if (current === plist) return;
+  }
   if (serviceTarget) {
     try {
       await execFileAsync('launchctl', ['bootout', serviceTarget]);
@@ -7981,11 +8047,7 @@ async function syncMacScheduledBackupTask(enable, frequency, time) {
     return;
   }
   await fs.promises.mkdir(path.dirname(plistPath), { recursive: true });
-  await fs.promises.writeFile(
-    plistPath,
-    scheduledBackup.launchAgentPlist({ exePath: process.execPath, frequency, time }),
-    'utf8'
-  );
+  await fs.promises.writeFile(plistPath, plist, 'utf8');
   if (domainTarget) {
     await execFileAsync('launchctl', ['bootstrap', domainTarget, plistPath]);
   }
@@ -14630,7 +14692,8 @@ ipcMain.handle('get-folder-tree', async () => {
     const primary = homes[0] || envHomes[0] || '';
     return buildFolderForest(filePaths, {
       stlHome: primary,
-      roots: [...homes, ...envHomes, lastScan].filter(Boolean)
+      roots: [...homes, ...envHomes].filter(Boolean),
+      scans: [...readScannedDirectorySetting(), lastScan].filter(Boolean)
     });
   } catch (error) {
     console.error('Error building folder tree:', error);

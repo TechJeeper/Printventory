@@ -109,6 +109,8 @@ const filesToCopy = [
   'flatten-3mf-stl.js',
   'thumbnail-worker.js',
   'server-tls.js',
+  'server-auth.js',
+  'login.html',
   'extension-inbox.js'
 ];
 
@@ -182,6 +184,10 @@ Use **Settings → HTTPS / SSL** in the web UI to point at custom PEM files, gen
 Let's Encrypt HTTP-01 needs the hostname reachable on **port 80** — publish \`80:80\` in compose. The app still serves on port 5000 (\`https://\` / \`wss://\`).
 
 Environment variables \`PRINTVENTORY_TLS_CERT\` and \`PRINTVENTORY_TLS_KEY\` still override the UI (mount PEMs and point the vars at them). If you terminate TLS on Traefik/Caddy/nginx instead, leave TLS unset and configure **WebSocket upgrade** on the proxy.
+
+## Password (optional)
+
+Anyone who can reach the port has full control unless you set a password. Set \`PRINTVENTORY_PASSWORD\` (or \`PRINTVENTORY_PASSWORD_FILE\` for a Docker secret), or use **Settings → Password & API Token** in the web UI. MCP clients then need an API token.
 
 ## Alternative: Build and Run Manually
 

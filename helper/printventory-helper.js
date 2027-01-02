@@ -295,7 +295,7 @@ function fileNameFromModelPath(filePath, index) {
   return String(index + 1) + '-' + cleaned;
 }
 
-function downloadFile(urlString, destPath, { tlsInsecure, allowedOrigin, redirectsLeft }) {
+function downloadFile(urlString, destPath, { tlsInsecure, allowedOrigin, ticket, redirectsLeft }) {
   const remaining = redirectsLeft == null ? 3 : redirectsLeft;
   return new Promise((resolve, reject) => {
     let url;
@@ -316,7 +316,10 @@ function downloadFile(urlString, destPath, { tlsInsecure, allowedOrigin, redirec
     const lib = url.protocol === 'https:' ? https : http;
     const req = lib.get(url, {
       rejectUnauthorized: !tlsInsecure,
-      headers: { 'User-Agent': 'PrintventoryHelper' }
+      headers: Object.assign(
+        { 'User-Agent': 'PrintventoryHelper' },
+        ticket ? { 'X-Printventory-Ticket': ticket } : {}
+      )
     }, (res) => {
       const status = res.statusCode || 0;
       if (status >= 300 && status < 400 && res.headers.location) {
@@ -326,7 +329,7 @@ function downloadFile(urlString, destPath, { tlsInsecure, allowedOrigin, redirec
           return;
         }
         const next = new URL(res.headers.location, url).toString();
-        downloadFile(next, destPath, { tlsInsecure, allowedOrigin, redirectsLeft: remaining - 1 }).then(resolve, reject);
+        downloadFile(next, destPath, { tlsInsecure, allowedOrigin, ticket, redirectsLeft: remaining - 1 }).then(resolve, reject);
         return;
       }
       if (status !== 200) {
@@ -385,7 +388,7 @@ async function handleUrl(rawUrl) {
     const dest = path.join(jobDir, fileNameFromModelPath(filePath, i));
     const downloadUrl = protocol.buildModelDownloadUrl(origin, filePath);
     log('download ' + downloadUrl);
-    await downloadFile(downloadUrl, dest, { tlsInsecure: config.tlsInsecure, allowedOrigin: origin });
+    await downloadFile(downloadUrl, dest, { tlsInsecure: config.tlsInsecure, allowedOrigin: origin, ticket: request.ticket });
     localPaths.push(dest);
   }
   await launchSlicer(slicer.path, localPaths, slicer.name);

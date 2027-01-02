@@ -21,7 +21,7 @@
     return '';
   }
 
-  function buildPrintventoryOpenUrl({ origin, slicerName, slicerPath, filePaths }) {
+  function buildPrintventoryOpenUrl({ origin, slicerName, slicerPath, filePaths, ticket }) {
     const files = (Array.isArray(filePaths) ? filePaths : [filePaths]).filter(Boolean);
     if (!origin) throw new Error('Missing Printventory server address');
     if (!slicerPath) throw new Error('Missing slicer path');
@@ -33,6 +33,7 @@
     url.searchParams.set('slicer', slicerName || 'Slicer');
     url.searchParams.set('slicerPath', slicerPath);
     files.forEach((filePath) => url.searchParams.append('file', filePath));
+    if (ticket) url.searchParams.set('ticket', ticket);
     const href = url.toString();
     if (href.length > MAX_URL_LENGTH) {
       throw new Error('Too many files to send to the slicer in one step');
@@ -59,6 +60,7 @@
       origin: new URL(origin).origin,
       slicerName: url.searchParams.get('slicer') || 'Slicer',
       slicerPath: url.searchParams.get('slicerPath') || '',
+      ticket: url.searchParams.get('ticket') || '',
       filePaths
     };
   }
@@ -140,23 +142,20 @@
     return [];
   }
 
-  function launchFromCommand(commandData) {
-    if (typeof document === 'undefined' || typeof window === 'undefined') {
-      return { ok: false, reason: 'no-document' };
-    }
-    const href = buildPrintventoryOpenUrl({
-      origin: window.location.origin,
-      slicerName: commandData && commandData.slicerName,
-      slicerPath: commandData && commandData.slicerPath,
-      filePaths: commandFilePaths(commandData)
+  /** With a server password set, the helper needs a short-lived ticket because it has no login cookie. */
+  async function requestTicket(filePaths) {
+    const response = await fetch('/api/auth/slicer-ticket', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filePaths })
     });
-    const now = Date.now();
-    if (href === launchFromCommand.lastHref && now - (launchFromCommand.lastAt || 0) < 4000) {
-      return { ok: true, deduped: true, href };
+    if (!response.ok) {
+      throw new Error(response.status === 401 ? 'You are signed out. Reload the page and sign in.' : 'The server refused the download (' + response.status + ')');
     }
-    launchFromCommand.lastHref = href;
-    launchFromCommand.lastAt = now;
+    return (await response.json()).ticket;
+  }
 
+  function openInHelper(href) {
     const frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true');
     frame.style.display = 'none';
@@ -165,6 +164,36 @@
     setTimeout(() => {
       if (frame.parentNode) frame.parentNode.removeChild(frame);
     }, 3000);
+  }
+
+  function launchFromCommand(commandData) {
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return { ok: false, reason: 'no-document' };
+    }
+    const request = {
+      origin: window.location.origin,
+      slicerName: commandData && commandData.slicerName,
+      slicerPath: commandData && commandData.slicerPath,
+      filePaths: commandFilePaths(commandData)
+    };
+    const href = buildPrintventoryOpenUrl(request);
+    const now = Date.now();
+    if (href === launchFromCommand.lastHref && now - (launchFromCommand.lastAt || 0) < 4000) {
+      return { ok: true, deduped: true, href };
+    }
+    launchFromCommand.lastHref = href;
+    launchFromCommand.lastAt = now;
+
+    if (window.PRINTVENTORY_AUTH_ENABLED) {
+      requestTicket(request.filePaths)
+        .then((ticket) => openInHelper(buildPrintventoryOpenUrl(Object.assign({ ticket }, request))))
+        .catch((error) => {
+          launchFromCommand.lastHref = null;
+          alert('Could not send to slicer:\n' + error.message);
+        });
+    } else {
+      openInHelper(href);
+    }
     return { ok: true, href };
   }
 

@@ -432,6 +432,123 @@ function bindHttpsSettingsDialog() {
   }
 }
 
+/** POST to the server's auth API (server/Docker mode only). Throws with a message fit to show. */
+async function serverAuthRequest(action, body = {}) {
+  const response = await fetch('/api/auth/' + action, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || `The server replied with ${response.status}`);
+  return result;
+}
+
+window.logOutOfServer = async function logOutOfServer() {
+  try {
+    await serverAuthRequest('logout');
+    window.location.replace('/login');
+  } catch (err) {
+    alert('Could not log out: ' + err.message);
+  }
+};
+
+window.openServerAuthSettings = async function openServerAuthSettings() {
+  const dialog = document.getElementById('server-auth-dialog');
+  if (!dialog) return;
+  const el = (id) => document.getElementById('server-auth-' + id);
+  const showError = (message) => {
+    el('error').textContent = message || '';
+    el('error').hidden = !message;
+  };
+  const run = (button, work) => {
+    button.onclick = async () => {
+      showError('');
+      button.disabled = true;
+      try {
+        await work();
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        button.disabled = false;
+      }
+    };
+  };
+  let status;
+
+  async function refresh() {
+    const response = await fetch('/api/auth/status', { cache: 'no-store' });
+    status = await response.json();
+    const source = status.passwordFromEnv ? ' It is set by PRINTVENTORY_PASSWORD on the server, so change it there.' : '';
+    el('status').textContent = status.enabled
+      ? 'A password is required to use this server.' + source
+      : 'No password is set. Anyone who can reach this server has full control of it.';
+    el('http-warning').hidden = !!status.https;
+    el('password-fields').hidden = !!status.passwordFromEnv;
+    el('current-group').hidden = !status.enabled;
+    el('disable').hidden = !status.enabled;
+    el('token-fields').hidden = !status.enabled;
+    el('token-create').hidden = !!status.tokenFromEnv;
+    el('token-create').textContent = status.hasApiToken ? 'Replace token' : 'Create token';
+    el('token-revoke').hidden = !status.hasApiToken || !!status.tokenFromEnv;
+    if (status.tokenFromEnv) el('token-note').textContent = 'Set by PRINTVENTORY_API_TOKEN on the server.';
+    else el('token-note').textContent = status.hasApiToken ? 'A token is active.' : 'No token is active.';
+  }
+
+  function clearSecrets() {
+    ['current', 'new', 'confirm', 'token'].forEach((id) => { el(id).value = ''; });
+    el('token').hidden = true;
+    el('token-copy').hidden = true;
+  }
+
+  run(el('save'), async () => {
+    const newPassword = el('new').value;
+    if (newPassword.length < status.minPasswordLength) throw new Error(`Use at least ${status.minPasswordLength} characters.`);
+    if (newPassword !== el('confirm').value) throw new Error('The new passwords do not match.');
+    await serverAuthRequest('password', { currentPassword: el('current').value, newPassword });
+    window.location.reload();
+  });
+  run(el('disable'), async () => {
+    if (!el('current').value) throw new Error('Enter the current password to turn it off.');
+    if (!confirm('Turn off the password? Anyone who can reach this server will have full control of it.')) return;
+    await serverAuthRequest('password', { currentPassword: el('current').value, disable: true });
+    window.location.reload();
+  });
+  run(el('token-create'), async () => {
+    if (status.hasApiToken && !confirm('Replace the API token? Clients using the current one will stop working.')) return;
+    const { token } = await serverAuthRequest('token');
+    await refresh();
+    el('token').value = token;
+    el('token').hidden = false;
+    el('token-copy').hidden = false;
+    el('token-note').textContent = 'Copy this now. It will not be shown again.';
+    el('token').select();
+  });
+  run(el('token-revoke'), async () => {
+    if (!confirm('Revoke the API token? Clients using it will stop working.')) return;
+    await serverAuthRequest('token', { revoke: true });
+    clearSecrets();
+    await refresh();
+  });
+  run(el('token-copy'), async () => {
+    const text = window.mcpClientConfigJson(window.location.origin + '/mcp', el('token').value);
+    if (!(await window.copyTextToClipboard(text))) throw new Error('Could not copy. Select the token and copy it by hand.');
+    el('token-note').textContent = 'MCP config copied, including the token.';
+  });
+  el('close').onclick = () => dialog.close();
+  dialog.onclose = clearSecrets;
+
+  clearSecrets();
+  showError('');
+  try {
+    await refresh();
+  } catch (err) {
+    alert('Could not load the password settings: ' + err.message);
+    return;
+  }
+  dialog.showModal();
+};
+
 window._electronRealEventHandlers['open-https-settings'] = async function() {
   await window.openHttpsSettings();
 };
@@ -8467,6 +8584,11 @@ async function createServerMenuBar() {
       window.electron.send('open-theme-settings');
     }}
   ];
+  settingsMenuItems.push({ label: '---', action: null });
+  settingsMenuItems.push({ label: 'Password & API Token', action: () => window.openServerAuthSettings() });
+  if (window.PRINTVENTORY_AUTH_ENABLED) {
+    settingsMenuItems.push({ label: 'Log Out', action: () => window.logOutOfServer() });
+  }
   const settingsMenu = createMenuDropdown('Settings', settingsMenuItems);
   
   // Help menu - Quick Start Guide opens multi-page quickstart-guide, not guide-dialog
@@ -13365,6 +13487,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  window.copyTextToClipboard = copyTextToClipboard;
   async function copyTextToClipboard(text) {
     const value = text == null ? '' : String(text);
     try {
@@ -13398,13 +13521,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }, 1200);
   }
 
-  function mcpClientConfigJson(url) {
-    return JSON.stringify({
-      mcpServers: {
-        printventory: { url }
-      }
-    }, null, 2);
+  function mcpClientConfigJson(url, token) {
+    const server = { url };
+    if (token) server.headers = { Authorization: 'Bearer ' + token };
+    return JSON.stringify({ mcpServers: { printventory: server } }, null, 2);
   }
+  window.mcpClientConfigJson = mcpClientConfigJson;
 
   function getMcpDialogPort() {
     return Math.min(65535, Math.max(1024, parseInt(document.getElementById('mcp-server-port')?.value || '5000', 10) || 5000));
@@ -13423,12 +13545,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const urlInput = document.getElementById('mcp-server-url');
     if (urlInput) urlInput.value = url;
     const configEl = document.getElementById('mcp-server-config');
-    if (configEl) configEl.textContent = mcpClientConfigJson(url);
+    if (configEl) configEl.textContent = mcpClientConfigJson(url, info?.authRequired ? '<your API token>' : '');
 
     const statusEl = document.getElementById('mcp-server-status');
     if (statusEl) {
       if (serverMode) {
-        statusEl.textContent = 'Status: MCP endpoint is available on this server.';
+        statusEl.textContent = info?.authRequired
+          ? 'Status: MCP endpoint is available on this server. Clients need an API token (create one under Settings → Password & API Token) or the server password.'
+          : 'Status: MCP endpoint is available on this server.';
       } else if (check?.checked && info && info.running) {
         statusEl.textContent = 'Status: Listening at ' + url;
       } else if (check?.checked) {

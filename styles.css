@@ -7573,15 +7573,18 @@ dialog:not([open]) {
   display: none !important;
 }
 
+#server-auth-dialog [hidden],
 #https-settings-dialog [hidden],
 #https-settings-dialog .tls-mode-panel[hidden] {
   display: none !important;
 }
+#server-auth-dialog .mcp-inline-actions,
 #https-settings-dialog .mcp-inline-actions {
   margin-top: 8px;
   margin-bottom: 0;
   justify-content: flex-start;
 }
+#server-auth-dialog .mcp-inline-actions button,
 #https-settings-dialog .mcp-inline-actions button {
   width: auto;
   margin-bottom: 0;
@@ -7591,6 +7594,7 @@ dialog:not([open]) {
   padding: 0 20px;
   box-sizing: border-box;
 }
+#server-auth-dialog input,
 #https-settings-dialog input[type="text"],
 #https-settings-dialog input[type="email"] {
   background-image: none;

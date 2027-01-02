@@ -124,6 +124,14 @@ test('launchd and systemd schedules match daily and weekly', () => {
   assert.ok(scheduledBackup.systemdTimer({ frequency: 'weekly', time: '15:45' }).includes('OnCalendar=Sun *-*-* 15:45:00'));
 });
 
+test('macOS disk image and translocated paths are temporary', () => {
+  const temporary = scheduledBackup.isTemporaryMacAppPath;
+  assert.strictEqual(temporary('/private/var/folders/x/T/AppTranslocation/ABC/d/printventory.app/Contents/MacOS/printventory'), true);
+  assert.strictEqual(temporary('/Volumes/printventory 3.0.8-universal/printventory.app/Contents/MacOS/printventory'), true);
+  assert.strictEqual(temporary('/Applications/printventory.app/Contents/MacOS/printventory'), false);
+  assert.strictEqual(temporary('/Volumes/External/Applications/printventory.app/Contents/MacOS/printventory'), false);
+});
+
 if (process.exitCode) {
   process.exit(process.exitCode);
 }

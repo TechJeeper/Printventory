@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1e1e2e">
+  <title>Sign in - Printventory</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.ico" type="image/x-icon">
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px;
+      background: #16161e; color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    form {
+      width: 100%; max-width: 340px; padding: 28px; background: #1e1e2e;
+      border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 16px;
+    }
+    img { display: block; width: 72px; height: 72px; margin: 0 auto 12px; }
+    h1 { margin: 0 0 20px; font-size: 20px; text-align: center; }
+    label { display: block; margin-bottom: 6px; font-size: 14px; color: #a8a8b8; }
+    input, button { width: 100%; padding: 11px 12px; font-size: 16px; border-radius: 8px; }
+    input { background: #2a2a3c; color: #fff; border: 1px solid rgba(255, 255, 255, 0.16); }
+    button { margin-top: 16px; border: 0; background: #00d4ff; color: #10101a; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    input:focus-visible, button:focus-visible { outline: 2px solid #5b9fff; outline-offset: 2px; }
+    #error { min-height: 20px; margin: 12px 0 0; font-size: 14px; color: #ff8a8a; }
+  </style>
+</head>
+<body>
+  <form id="login">
+    <img src="/pwa-icon-192.png" alt="">
+    <h1>Printventory</h1>
+    <!-- Gives password managers an account name to save. -->
+    <input type="text" name="username" value="printventory" autocomplete="username" hidden>
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+    <button type="submit" id="submit">Sign in</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <script>
+    (function () {
+      const form = document.getElementById('login');
+      const password = document.getElementById('password');
+      const submit = document.getElementById('submit');
+      const error = document.getElementById('error');
+
+      // Only ever continue to a page on this server.
+      function destination() {
+        try {
+          const url = new URL(new URLSearchParams(location.search).get('next') || '/', location.origin);
+          if (url.origin === location.origin) return url.href;
+        } catch (_) { /* fall through */ }
+        return '/';
+      }
+
+      form.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        submit.disabled = true;
+        error.textContent = '';
+        try {
+          const response = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: password.value })
+          });
+          if (response.ok) {
+            location.replace(destination());
+            return;
+          }
+          const body = await response.json().catch(function () { return {}; });
+          error.textContent = body.error || 'Could not sign in.';
+          password.select();
+        } catch (_) {
+          error.textContent = 'Could not reach the server.';
+        }
+        submit.disabled = false;
+      });
+    })();
+  </script>
+</body>
+</html>

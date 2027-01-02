@@ -154,6 +154,12 @@ function windowsTaskXml({ exePath, frequency, time }) {
 `;
 }
 
+/** True when macOS runs the app from a disk image or a randomized read-only copy, whose path will not last. */
+function isTemporaryMacAppPath(exePath) {
+  const value = String(exePath || '');
+  return value.includes('/AppTranslocation/') || /^\/Volumes\/printventory[^/]*\/[^/]+\.app\//i.test(value);
+}
+
 function launchAgentPlist({ exePath, frequency, time }) {
   const weekly = normalizeFrequency(frequency) === 'weekly';
   const when = normalizeTime(time);
@@ -239,6 +245,7 @@ module.exports = {
   filesToPrune,
   shouldRegisterOsTask,
   windowsTaskXml,
+  isTemporaryMacAppPath,
   launchAgentPlist,
   systemdService,
   systemdTimer
